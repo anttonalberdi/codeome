@@ -2,7 +2,7 @@
 // cluster has free, job logs, cancel and submit.
 (function () {
   const h = App.h;
-  const S = { queue: [], history: [], resources: null, timer: null, sel: null, lastError: '', all: false, tag: '', home: '' };
+  const S = { queue: [], history: [], resources: null, timer: null, sel: null, lastError: '', open: new Set(), det: {}, all: false, tag: '', home: '' };
   App.views.slurm = S;
   let root, stamp, emptyEl, scopeBtn;
 
@@ -136,14 +136,61 @@
     if (!jobs.length) s.list.append(h('div.empty', typeof s.none === 'function' ? s.none() : s.none));
     for (const j of jobs) {
       const st = norm(j.state), err = ERRORS[st];
-      s.list.append(h('div.job' + (S.sel === j.id ? '.sel' : '') + (err ? '.failed' : ''), {
+      const open = S.open.has(j.id);
+      s.list.append(h('div.job' + (S.sel === j.id ? '.sel' : '') + (err ? '.failed' : '') + (open ? '.open' : ''), {
         tabindex: '0', title: err || '', onclick: () => S.openJob(j), onkeydown: (e) => { if (e.key === 'Enter') S.openJob(j); },
         oncontextmenu: (e) => { e.preventDefault(); App.menu(e.clientX, e.clientY, jobMenu(j)); }
       },
-      h('span.nm', j.name || '(no name)'), h('span.state.' + st, st.toLowerCase().replace(/_/g, ' ')),
-      h('div.meta', h('span.id', j.id), ...s.meta(j).filter(Boolean).map((m) => h('span', m)))));
+      h('span.nm', h('button.job-more', {
+        title: open ? 'Hide details' : 'Show details', 'aria-expanded': open ? 'true' : 'false',
+        onclick: (e) => { e.stopPropagation(); toggle(j); }, onkeydown: (e) => e.stopPropagation()
+      }, open ? '⌄' : '›'), j.name || '(no name)'), h('span.state.' + st, st.toLowerCase().replace(/_/g, ' ')),
+      h('div.meta', h('span.id', j.id), ...s.meta(j).filter(Boolean).map((m) => h('span', m))),
+      open ? detailTable(j) : null));
     }
     s.list.scrollTop = top;
+  }
+
+  // ---------- expanded card ----------
+  const kv = (text) => {
+    const o = {};
+    for (const m of String(text || '').matchAll(/\b([A-Za-z][A-Za-z/:]*)=(\S+)/g)) if (!(m[1] in o)) o[m[1]] = m[2];
+    return o;
+  };
+  const unset = (v) => (!v || v === '(null)' || v === 'N/A' || v === 'Unknown' ? '' : v);
+  const when = (v) => { v = unset(v); const t = Date.parse(v); return v ? (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : v) : ''; };
+
+  // The rows shown for a job: what squeue/sacct already gave, plus scontrol's fields while the job is live.
+  function detailRows(j) {
+    const d = S.det[j.id] || {}, live = isLive(j);
+    const mem = j.mem || (d.ReqMem ? d.ReqMem : '');
+    const tres = unset(d.ReqTRES || d.TRES);
+    return [
+      ['Job ID', j.id], ['Name', j.name], ['State', norm(j.state).toLowerCase().replace(/_/g, ' ') + (live && j.reason && j.state !== 'RUNNING' ? ' (' + j.reason.replace(/[()]/g, '') + ')' : '')],
+      ['Exit code', j.exitcode], ['Partition', j.partition], ['Account / QOS', [unset(d.Account), unset(d.QOS)].filter(Boolean).join(' / ')],
+      ['Nodes', live ? [j.nodes, unset(d.NodeList)].filter(Boolean).join(' · ') : ''],
+      ['CPUs', j.cpus || j.alloccpus], ['Memory requested', mem], ['Peak memory', j.maxrss], ['GPUs', unset(j.gres)],
+      ['Time', live ? j.elapsed + ' of ' + j.limit : j.elapsed],
+      ['Submitted', when(j.submitted || d.SubmitTime)], ['Started', when(j.start || d.StartTime)], ['Ended', when(j.end)],
+      ['Array', unset(d.ArrayJobId) ? d.ArrayJobId + (unset(d.ArrayTaskId) ? '_' + d.ArrayTaskId : '') : ''],
+      ['Working folder', j.workdir || d.WorkDir], ['Script', unset(d.Command)], ['Output log', unset(d.StdOut)], ['Error log', unset(d.StdErr)],
+      ['Resources', tres], ['Comment', unset(j.comment)]
+    ].filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+  }
+
+  function detailTable(j) {
+    return h('table.job-detail', { onclick: (e) => e.stopPropagation() }, h('tbody', ...detailRows(j).map(([k, v]) => h('tr', h('th', k), h('td', String(v))))));
+  }
+
+  async function toggle(j) {
+    if (S.open.has(j.id)) { S.open.delete(j.id); render(); return; }
+    S.open.add(j.id); render();
+    // Only live jobs are still known to scontrol; finished ones use what sacct gave.
+    if (isLive(j) && !S.det[j.id]) {
+      const r = await codeome.slurm.details(j.id);
+      S.det[j.id] = kv(r.text);
+      render();
+    }
   }
 
   // ---------- cluster resources ----------
