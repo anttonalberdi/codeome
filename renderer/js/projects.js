@@ -703,7 +703,7 @@
     App.cfg.projectGroups.forEach((g) => list.append(groupBlock(g)));
     members(null).filter((dir) => !App.isIdeas(dir)).forEach((dir) => list.append(card(dir)));
     const collapsed = !!App.cfg.ui.projectsCollapsed;
-    el.append(list, h('div.proj-foot',
+    el.append(list, searchBox(), h('div.proj-foot',
       h('button.proj-add', { title: App.uiText('Open a project (⌘O)'), 'aria-label': 'Open a project', onclick: () => P.open() }, h('span', { html: App.icons.plus }), collapsed ? null : h('span', 'Project')),
       h('button.proj-add', { title: 'New group of projects', 'aria-label': 'New group of projects', onclick: () => P.addGroup(true) }, h('span', { html: collapsed ? GROUP_ICON : App.icons.plus }), collapsed ? null : h('span', 'Group')),
       h('button.proj-add', { title: 'Project groups', 'aria-label': 'Project groups', onclick: (e) => savedGroupsPopover(e.currentTarget) }, h('span', { html: GROUP_ICON }), collapsed ? null : h('span', 'Saved')),
@@ -711,6 +711,33 @@
         h('span', { html: `<svg viewBox="0 0 16 16"><path d="${collapsed ? 'm6 4 4 4-4 4' : 'm10 4-4 4 4 4'}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>` }))));
     list.scrollTop = keepTop;
     if (focused) { const a = (fg && el.querySelector(`.pg-head[data-g="${fg}"]`)) || el.querySelector('.proj.active') || el.querySelector('.proj-add'); if (a) a.focus({ preventScroll: true }); }
+  }
+  // Find-a-project field above the footer buttons; its matches open upwards. Built once so typing survives re-renders.
+  let search = null;
+  function searchBox() {
+    if (search) return search;
+    const results = h('div.proj-find-results', { role: 'listbox', hidden: true });
+    const input = h('input.proj-find-input', { type: 'search', placeholder: 'Find a project…', 'aria-label': 'Find a project', spellcheck: 'false', autocomplete: 'off' });
+    const close = () => { results.hidden = true; results.innerHTML = ''; };
+    const pick = (dir) => { input.value = ''; close(); input.blur(); P.switchTo(dir); };
+    const refresh = () => {
+      const q = input.value.trim().toLowerCase();
+      results.innerHTML = '';
+      if (!q) { results.hidden = true; return; }
+      const hits = P.list.filter((d) => !App.isIdeas(d) && App.basename(d).toLowerCase().includes(q));
+      results.hidden = false;
+      if (!hits.length) { results.append(h('div.pf-none', 'No matching project')); return; }
+      hits.forEach((dir) => results.append(h('button.pf-item', { type: 'button', role: 'option', title: App.tildify(dir), style: '--ph: ' + colorOf(dir), onmousedown: (e) => e.preventDefault(), onclick: () => pick(dir) }, h('i'), h('span', App.basename(dir)))));
+    };
+    input.addEventListener('input', refresh);
+    input.addEventListener('focus', refresh);
+    input.addEventListener('blur', () => setTimeout(close, 100));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { input.value = ''; close(); input.blur(); }
+      else if (e.key === 'Enter') { const first = results.querySelector('.pf-item'); if (first) first.click(); }
+    });
+    search = h('div.proj-find', results, input);
+    return search;
   }
   const GROUP_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v3.5h-11zM2.5 9h11v3.5h-11z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 
