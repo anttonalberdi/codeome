@@ -585,15 +585,25 @@
   // The other open projects, and connected ones that are closed, each with a checkbox.
   P.linkPicker = (dir) => {
     const others = [...new Set([...P.list, ...linksOf(dir)])].filter((d) => d !== dir && !App.isIdeas(d));
+    const items = others.map((d) => {
+      const box = h('input', { type: 'checkbox', checked: linksOf(dir).includes(d), onchange: () => setLink(dir, d, box.checked) });
+      const el = h('label.lp-item', { title: App.tildify(d) }, box,
+        h('span.lp-dot.ptint', { style: '--ph: ' + colorOf(d) }),
+        h('span.lp-name', App.basename(d)),
+        P.list.includes(d) ? null : h('span.lp-note', 'closed'));
+      return { el, name: App.basename(d).toLowerCase() };
+    });
+    const none = h('div.lp-note', { hidden: true }, 'No project matches.');
+    const find = h('input.lp-find', { type: 'search', placeholder: 'Filter projects…', 'aria-label': 'Filter projects', spellcheck: 'false', autocomplete: 'off' });
+    find.addEventListener('input', () => {
+      const q = find.value.trim().toLowerCase();
+      let shown = 0;
+      for (const it of items) { const ok = !q || it.name.includes(q); it.el.hidden = !ok; if (ok) shown++; }
+      none.hidden = shown > 0;
+    });
     return h('div.link-pick',
       h('div.cp-head', 'Connect ', h('b', App.basename(dir)), ' to'),
-      others.length ? h('div.lp-list', others.map((d) => {
-        const box = h('input', { type: 'checkbox', checked: linksOf(dir).includes(d), onchange: () => setLink(dir, d, box.checked) });
-        return h('label.lp-item', { title: App.tildify(d) }, box,
-          h('span.lp-dot.ptint', { style: '--ph: ' + colorOf(d) }),
-          h('span.lp-name', App.basename(d)),
-          P.list.includes(d) ? null : h('span.lp-note', 'closed'));
-      })) : h('div.lp-note', 'Open another project to connect it.'),
+      others.length ? [find, h('div.lp-list', items.map((it) => it.el)), none] : h('div.lp-note', 'Open another project to connect it.'),
       h('div.lp-help', 'The agent chat of each project can read and edit the other\'s files. Chats that are running pick this up when they restart.'));
   };
   function pickLinks(dir, anchor) {

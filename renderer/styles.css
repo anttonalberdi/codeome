@@ -208,6 +208,10 @@ svg { width: 18px; height: 18px; display: block; }
 .lp-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; margin: 0 -4px; }
 .lp-item { display: flex; align-items: center; gap: 7px; padding: 4px; border-radius: 6px; font-size: 12.5px; cursor: pointer; min-width: 0; }
 .lp-item:hover { background: var(--surface-2); }
+.lp-item[hidden] { display: none; }
+.lp-find { display: block; width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); color: var(--text); font-size: 12px; outline: none; }
+.lp-find:focus { border-color: var(--accent); }
+.lp-note[hidden] { display: none; }
 .lp-dot { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--p-strong); }
 .lp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-note, .lp-help { font-size: 11px; color: var(--muted); line-height: 1.35; }
