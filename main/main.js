@@ -62,6 +62,7 @@ const secrets = require('./secrets');
 const secretsSync = require('./secrets-sync');
 const { createStore } = require('./secret-files');
 const templates = require('./templates');
+const { createCloneManager } = require('./clone');
 const { run, q, expandHome, augmentedEnv } = require('./util');
 const crashlog = require('./crashlog');
 
@@ -99,6 +100,7 @@ const ptyMeta = new Map();
 const chats = new Map(); // chat id → chat.Session
 const notifyThrottle = createNotifyThrottle({ notify: (chatId, payload, merged) => showChatNotification(chatId, payload.kind, merged) });
 const transfers = new Map();
+const clones = createCloneManager({ fs, spawn: require('child_process').spawn, executable: () => platformTools.resolveExecutable('git'), send: (channel, payload) => send(channel, payload), logError: (e) => crashlog.logError('clone cleanup', e) });
 let cfg = null;
 let issueStore = null;
 let issuePoller = null;
@@ -538,7 +540,7 @@ function installSalt() {
 // The sync of one project to one host. An old host (no longer the configured one) gets an empty set,
 // which deletes the file there. Resolves null when it could not run, leaving the pair recorded.
 async function syncPair(host, project) {
-  if (!host || !project || !(await ssh.check(host)).connected) return null;
+  if (!host || !project || clones.has(project) || (cfg.cloneUrls || {})[project] || !(await ssh.check(host)).connected) return null;
   const old = host !== cfg.hpc.host;
   return secretsSync.sync(project, () => ({ host, list: old ? [] : cfg.secrets, get: config.getSecret, exec: ssh.exec, track: markSynced }));
 }
@@ -626,28 +628,10 @@ ipcMain.handle('project:clone', async (_e, { url, parent } = {}) => {
   if (!/^[\w][\w.-]*$/.test(name)) return { error: 'Could not work out a folder name from that URL.' };
   const base = path.resolve(expandHome(parent || cfg.projectsDir) || path.join(os.homedir(), 'Codeome'));
   const dir = path.join(base, name);
-  if (fs.existsSync(dir)) return { error: `${dir} already exists. Open it as a folder instead, or remove it first.` };
-  try { fs.mkdirSync(base, { recursive: true }); } catch (e) { return { error: String(e.message || e) }; }
-  // git writes progress to stderr with carriage returns, e.g. "Receiving objects:  42% (21/50), 1.2 MiB | 800 KiB/s".
-  const r = await new Promise((resolve) => {
-    const p = require('child_process').spawn(platformTools.resolveExecutable('git'), ['clone', '--progress', '--', url, dir], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-    let err = '', out = '';
-    const timer = setTimeout(() => p.kill(), 600000);
-    p.stdout.on('data', (d) => { out += d; });
-    p.stderr.on('data', (d) => {
-      const t = String(d); err = (err + t).slice(-4000);
-      const lines = t.split(/[\r\n]+/).filter(Boolean);
-      for (const l of lines.reverse()) {
-        const m = /^(Counting objects|Compressing objects|Receiving objects|Resolving deltas|Updating files):\s+(\d+)%(?:[^,]*,\s*(.*))?/.exec(l.replace(/^remote:\s*/, ''));
-        if (m) { send('project:cloneProgress', { phase: m[1], percent: +m[2], detail: (m[3] || '').trim() }); break; }
-      }
-    });
-    p.on('error', (e) => { clearTimeout(timer); resolve({ code: 1, stderr: String(e.message || e) }); });
-    p.on('close', (code) => { clearTimeout(timer); resolve({ code, stderr: err, stdout: out }); });
-  });
-  if (r.code !== 0) return { error: (r.stderr || r.stdout || 'git clone failed').trim().split(/[\r\n]+/).filter(Boolean).slice(-4).join('\n') };
-  return { dir };
+  return clones.start({ url, base, dir });
 });
+ipcMain.handle('project:cloneCancel', (_e, { dir } = {}) => clones.cancel(dir));
+ipcMain.handle('project:cloneList', () => clones.list());
 ipcMain.handle('project:templates', () => ({ types: templates.TYPES, licenses: templates.LICENSES }));
 ipcMain.handle('project:create', async (_e, { type, name, opts = {} } = {}) => {
   const base = path.resolve(expandHome(cfg.projectsDir || '~/Codeome'));
@@ -1029,7 +1013,7 @@ ipcMain.handle('preview:fetchRemote', async (_e, remotePath) => {
 // ---------- Git & GitHub ----------
 async function git(cwd, args, opts = {}) { return run('git', args, { cwd, timeout: opts.timeout || 60000, env: opts.env }); }
 // The folders git and gh may run in: the open projects, and the active one while it is not listed yet.
-function openRoots() { return [...(cfg.openProjects || []), cfg.activeProject].filter((p) => typeof p === 'string' && p && !scratch.isScratch(p)); }
+function openRoots() { return [...(cfg.openProjects || []), cfg.activeProject].filter((p) => typeof p === 'string' && p && !scratch.isScratch(p) && !clones.has(p) && !(cfg.cloneUrls || {})[p]); }
 function accountContext(root) { return github.contextFor({ accounts: cfg.gitAccounts, bindings: cfg.projectAccounts }, root, config.getSecret); }
 ipcMain.handle('git:status', async (_e, cwd) => {
   if (!github.inProject(cwd, openRoots())) return { error: 'Choose an open project.' };
@@ -1519,7 +1503,7 @@ ipcMain.handle('metrics:agents', async () => {
     return buildPayload({ items, totals, appMetrics: app.getAppMetrics(), ncpu: os.cpus().length });
   } catch (e) { return { error: String(e.message || e) }; }
 });
-ipcMain.handle('jobs:list', (_e, project) => jobs.list(project));
+ipcMain.handle('jobs:list', (_e, project) => clones.has(project) ? [] : jobs.list(project));
 ipcMain.handle('jobs:read', (_e, { project, id, part }) => jobs.read(project, id, part));
 ipcMain.handle('jobs:cancel', (_e, { project, id }) => jobs.cancel(project, id));
 ipcMain.handle('jobs:pause', (_e, { project, id }) => jobs.pause(project, id));
@@ -1943,6 +1927,10 @@ app.whenReady().then(() => {
   const prev = crashlog.previousRun(logDir);
   crashlog.init({ dir: logDir, version: app.getVersion() });
   cfg = config.load();
+  for (const dir of cfg.openProjects || []) {
+    if (!(cfg.cloneUrls || {})[dir] || clones.has(dir)) continue;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { crashlog.logError('interrupted clone cleanup', e); }
+  }
   issueStore = createIssueStore({ file: path.join(app.getPath('userData'), 'issues.json') });
   issuePoller = createIssuesPoller({ store: issueStore, getConfig: () => cfg,
     projects: () => [...new Set(openRoots().map((root) => path.resolve(root)))].filter((root) => cfg.projectIssues[root]?.enabled),
@@ -1997,6 +1985,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   quitting = true;
   notifyThrottle.close();
+  clones.stopAll();
   try { closeOutbox(); } catch {}
   if (typeof issuePoller !== 'undefined' && issuePoller) issuePoller.stop();
   remoteService.stop();
@@ -2005,4 +1994,4 @@ app.on('before-quit', () => {
   finally { try { if (secretFileStore) secretFileStore.cleanupAll(); } catch {} clearInterval(heartbeatTimer); flushRendererLogs(); try { crashlog.markClean(); } catch {} }
 });
 app.on('will-quit', () => { try { if (secretFileStore) secretFileStore.cleanupAll(); } catch {} });
-app.on('window-all-closed', () => { forumHost.disposeAll(); stopLogins(); if (tunnel) tunnel.stop(); for (const p of ptys.values()) { try { p.kill(); } catch {} } for (const c of chats.values()) c.stop(); if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { clones.stopAll(); forumHost.disposeAll(); stopLogins(); if (tunnel) tunnel.stop(); for (const p of ptys.values()) { try { p.kill(); } catch {} } for (const c of chats.values()) c.stop(); if (process.platform !== 'darwin') app.quit(); });

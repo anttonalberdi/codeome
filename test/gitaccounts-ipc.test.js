@@ -153,7 +153,7 @@ function gitHandlers() {
     return runHandler ? runHandler(cmd, args, opts) : reply;
   };
   vm.runInNewContext(section('// ---------- Git & GitHub ----------', '// ---------- Zenodo ----------'), {
-    cfg, config: { getSecret: () => token }, github, scratch, run, path, ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }
+    cfg, config: { getSecret: () => token }, github, scratch, run, path, clones: { has: () => false }, ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }
   });
   return {
     cfg, calls,

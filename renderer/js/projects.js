@@ -9,13 +9,43 @@
 // the tag in the title bar is followed by a smaller tag for each of them.
 (function () {
   const h = App.h;
-  const P = { list: [], state: {} }; // state[dir] = { remoteDir, jobs }
+  const P = { list: [], state: {}, cloning: {} }; // state[dir] = { remoteDir, jobs }
   App.views.projects = P;
   let el, dragging = null, draggingGroup = null, pending = 0;
   let issueCounts = {};
+  let cloneRecovery;
+  const cloneEvents = {};
+  const cloneCompleted = {};
+  let cloneSequence = 0;
+  const cancelledClones = new Set();
 
   P.init = () => {
     el = document.getElementById('projects');
+    App.cfg.cloneUrls = App.cfg.cloneUrls || {};
+    codeome.project?.onCloneProgress((p) => {
+      cloneEvents[p.dir] = ++cloneSequence;
+      P.cloning[p.dir] = { ...P.cloning[p.dir], ...p, url: P.cloning[p.dir]?.url || App.cfg.cloneUrls[p.dir] };
+      render();
+    });
+    codeome.project?.onCloneDone(({ dir, error }) => {
+      cloneEvents[dir] = ++cloneSequence;
+      if (cancelledClones.delete(dir)) return;
+      if (error) P.cloning[dir] = { ...P.cloning[dir], url: P.cloning[dir]?.url || App.cfg.cloneUrls[dir], error };
+      else {
+        cloneCompleted[dir] = cloneEvents[dir];
+        delete cloneEvents[dir];
+        delete P.cloning[dir];
+        delete App.cfg.cloneUrls[dir];
+        App.saveConfig();
+      }
+      render();
+      if (!error && App.project === dir) App.emit('project', dir);
+    });
+    cloneRecovery = (codeome.project?.cloneList() || Promise.resolve([])).then((clones) => {
+      for (const clone of clones) if (!cloneEvents[clone.dir] && !cloneCompleted[clone.dir]) P.cloning[clone.dir] = { ...clone, url: App.cfg.cloneUrls[clone.dir] };
+      for (const dir of App.cfg.openProjects || []) if (App.cfg.cloneUrls[dir] && !P.cloning[dir] && !cloneCompleted[dir]) P.cloning[dir] = { url: App.cfg.cloneUrls[dir], error: 'Clone interrupted' };
+      render();
+    });
     // Dropping a folder from Finder opens it as a project.
     // Internal drags carry only text, so 'Files' alone tells a Finder drop apart (a card that re-renders
     // mid-drag never fires dragend and would leave `dragging` stale).
@@ -68,6 +98,7 @@
 
   // Restore the cards from last time (or the most recent folder).
   P.restore = async () => {
+    await cloneRecovery;
     if (!P.list.length && App.cfg.recentFolders[0]) P.list = [App.cfg.recentFolders[0]];
     const want = P.list.includes(App.cfg.activeProject) ? App.cfg.activeProject : P.list[0];
     if (want) await P.switchTo(want); else render();
@@ -85,7 +116,7 @@
     if (!App.isIdeas(dir)) colorOf(dir);
     if (activate) await P.switchTo(dir);
     else { App.cfg.openProjects = P.list.slice(); await App.saveConfig(); render(); }
-    if (!added || !activate || !promptLinks || App.isIdeas(dir)) return;
+    if (!added || !activate || !promptLinks || App.isIdeas(dir) || P.cloning[dir]) return;
     const closed = linksOf(dir).filter((d) => !P.list.includes(d));
     const available = [];
     for (const linked of closed) if (!(await codeome.local.list(linked)).error) available.push(linked);
@@ -112,25 +143,25 @@
     const root = App.cfg.projectsDir || '~/Codeome';
     const url = h('input', { type: 'text', placeholder: 'https://github.com/owner/repo.git', spellcheck: 'false', autocomplete: 'off' });
     const err = h('div.hint', { role: 'alert' });
-    const bar = h('progress', { max: 100, value: 0 });
-    const label = h('div.hint');
-    const prog = h('div.clone-progress', { hidden: true }, bar, label);
     const ov = document.getElementById('overlay');
     return new Promise((resolve) => {
       const dismiss = () => { ov.hidden = true; ov.replaceChildren(); ov.onclick = null; document.removeEventListener('keydown', onKey, true); };
       const close = (v) => { dismiss(); resolve(v || null); };
       const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
-      let busy = false;
-      const clone = async () => {
-        if (busy || !url.value.trim()) return;
-        busy = true; err.textContent = ''; go.disabled = true;
-        bar.value = 0; label.textContent = 'Starting…'; prog.hidden = false;
-        const off = codeome.project.onCloneProgress((p) => { bar.value = p.percent; label.textContent = `${p.phase} ${p.percent}%${p.detail ? ' · ' + p.detail : ''}`; });
-        const r = await codeome.project.clone({ url: url.value });
-        off(); prog.hidden = true;
-        busy = false; go.disabled = false;
-        if (r.error) { err.textContent = r.error; return; }
-        close(r.dir);
+      const clone = () => {
+        const value = url.value.trim();
+        if (!value) return;
+        err.textContent = '';
+        const started = cloneSequence;
+        codeome.project.clone({ url: value }).then((r) => {
+          if (r.error) { err.textContent = r.error; return; }
+          if (!(cloneEvents[r.dir] > started) && !(cloneCompleted[r.dir] > started)) P.cloning[r.dir] = { phase: 'Starting', percent: null, detail: '', url: value };
+          else if (P.cloning[r.dir]) P.cloning[r.dir].url = value;
+          if (P.cloning[r.dir]) App.cfg.cloneUrls[r.dir] = value;
+          delete cloneCompleted[r.dir];
+          close();
+          P.open(r.dir, null, { promptLinks: false });
+        }).catch((e) => { err.textContent = e.message || String(e); });
       };
       const go = h('button.btn.primary', { onclick: clone }, 'Clone and open');
       url.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); clone(); } };
@@ -138,18 +169,17 @@
         h('header', h('h2', 'New project')),
         h('div.body',
           h('fieldset', h('button.btn', { onclick: async () => {
-            if (busy) return;
             dismiss();
             resolve(await P.newProject());
           } }, 'Create a new project…')),
           h('fieldset', h('label.field', h('span', App.uiText('A folder on this Mac')),
-            h('button.btn', { onclick: async () => { if (busy) return; const d = await codeome.dialog.folder({ defaultPath: App.isIdeas() ? App.cfg.localRoot : App.project || App.cfg.localRoot }); if (d) close(d); } }, 'Choose folder…'))),
-          h('fieldset', h('button.btn', { onclick: async () => { if (busy) return; close(); await P.openIdeas(); } }, '💡 Discuss an idea (no project)')),
+            h('button.btn', { onclick: async () => { const d = await codeome.dialog.folder({ defaultPath: App.isIdeas() ? App.cfg.localRoot : App.project || App.cfg.localRoot }); if (d) close(d); } }, 'Choose folder…'))),
+          h('fieldset', h('button.btn', { onclick: async () => { close(); await P.openIdeas(); } }, '💡 Discuss an idea (no project)')),
           h('fieldset', h('label.field', h('span', 'Or a git URL'), url,
-            h('div.hint', `It is cloned into a new folder in ${root}. Change that folder in Settings → Projects.`)), prog, err)),
-        h('footer', h('button.btn', { onclick: () => { if (!busy) close(); } }, 'Cancel'), go));
+            h('div.hint', `It is cloned into a new folder in ${root}. Change that folder in Settings → Projects.`)), err)),
+        h('footer', h('button.btn', { onclick: () => close() }, 'Cancel'), go));
       ov.replaceChildren(m); ov.hidden = false;
-      ov.onclick = (e) => { if (e.target === ov && !busy) close(); };
+      ov.onclick = (e) => { if (e.target === ov) close(); };
       document.addEventListener('keydown', onKey, true);
       setTimeout(() => url.focus(), 0);
     });
@@ -249,25 +279,35 @@
     paintTag();
     document.title = dir ? (App.isIdeas(dir) ? '💡 Ideas' : App.basename(dir)) + ' — Codeome' : 'Codeome';
     render();
-    App.emit('project', dir);
+    if (!P.cloning[dir]) App.emit('project', dir);
     // Return to the view (and Agent pane) this project was left on.
-    if (saved && saved.view && (!App.isIdeas(dir) || ['agents', 'projectSettings'].includes(saved.view))) {
+    if (!P.cloning[dir] && saved && saved.view && (!App.isIdeas(dir) || ['agents', 'projectSettings'].includes(saved.view))) {
       if (saved.view === 'agents' && saved.pane && (!App.isIdeas(dir) || saved.pane !== 'jobs')) App.views.agents.show(saved.pane);
       if (saved.view !== App.currentView) App.setView(saved.view);
     }
     const rd = dir && state(dir).remoteDir;
-    if (!App.isIdeas(dir) && rd && App.hpcConnected && rd !== App.remoteDir) App.views.files.go('remote', rd);
+    if (!P.cloning[dir] && !App.isIdeas(dir) && rd && App.hpcConnected && rd !== App.remoteDir) App.views.files.go('remote', rd);
     await App.saveConfig();
   };
 
-  P.close = async (dir) => {
+  P.close = async (dir, { silent = false } = {}) => {
     const T = App.views.terminals, E = App.views.editor;
     const live = T.list.filter((t) => t.project === dir && t.alive).map((t) => t.title);
     const busyChats = App.views.chat.stats(dir).working + App.views.chat.stats(dir).waiting;
     if (busyChats) live.unshift(busyChats > 1 ? `${busyChats} agent chats` : 'the agent chat');
-    if (live.length && !(await App.confirm(`Close ${App.isIdeas(dir) ? 'Ideas' : App.basename(dir)}?`,
+    if (!silent && live.length && !(await App.confirm(`Close ${App.isIdeas(dir) ? 'Ideas' : App.basename(dir)}?`,
       `${live.length > 1 ? 'These' : 'This'} will be stopped: ${live.join(', ')}. Sessions kept in tmux on the HPC and specialist jobs keep running.`, 'Close project', true))) return;
-    if (!(await E.closeProject(dir))) return;
+    if (!silent && !(await E.closeProject(dir))) return;
+    if (P.cloning[dir]) {
+      if (!P.cloning[dir].error) {
+        const started = cloneEvents[dir];
+        const result = await codeome.project.cloneCancel({ dir });
+        if (result.ok && cloneEvents[dir] === started) cancelledClones.add(dir);
+      }
+      delete P.cloning[dir];
+      delete App.cfg.cloneUrls[dir];
+      delete cloneEvents[dir];
+    }
     T.closeProject(dir);
     App.views.chat.closeProject(dir);
     const i = P.list.indexOf(dir);
@@ -574,7 +614,7 @@
     polling = true;
     try {
       let changed = false;
-      await Promise.all(P.list.filter((dir) => !App.isIdeas(dir)).map(async (dir) => {
+      await Promise.all(P.list.filter((dir) => !App.isIdeas(dir) && !P.cloning[dir]).map(async (dir) => {
         const list = await codeome.jobs.list(dir);
         // Codex jobs end outside the chat stream; reconcile every project's chats with
         // the job records, not only the open one's, so its card gets the finished marker.
@@ -685,6 +725,7 @@
 
   function render() {
     if (!el) return;
+    renderClonePanel();
     const focused = el.contains(document.activeElement), fg = focused && document.activeElement.dataset.g;
     const keepTop = el.querySelector('.proj-list')?.scrollTop || 0;
     el.innerHTML = '';
@@ -741,9 +782,43 @@
   }
   const GROUP_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v3.5h-11zM2.5 9h11v3.5h-11z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 
+  function cloneText(clone) {
+    return clone.percent == null ? 'Starting clone…' : `${clone.phase || 'Cloning'} ${clone.percent}%`;
+  }
+
+  function renderClonePanel() {
+    const dir = App.project, clone = P.cloning[dir];
+    const panel = document.getElementById('clone-panel');
+    document.getElementById('app').classList.toggle('cloning', !!clone);
+    panel.hidden = !clone;
+    if (!clone) { panel.replaceChildren(); return; }
+    const retry = async () => {
+      const url = clone.url;
+      await P.close(dir, { silent: true });
+      const started = cloneSequence;
+      const r = await codeome.project.clone({ url });
+      if (r.error) { P.cloning[dir] = { url, error: r.error }; App.cfg.cloneUrls[dir] = url; await P.open(dir, null, { promptLinks: false }); return; }
+      if (!(cloneEvents[r.dir] > started) && !(cloneCompleted[r.dir] > started)) P.cloning[r.dir] = { phase: 'Starting', percent: null, detail: '', url };
+      else if (P.cloning[r.dir]) P.cloning[r.dir].url = url;
+      if (P.cloning[r.dir]) App.cfg.cloneUrls[r.dir] = url;
+      delete cloneCompleted[r.dir];
+      await P.open(r.dir, null, { promptLinks: false });
+    };
+    const bar = h('progress', { max: 100, 'aria-label': 'Clone progress' });
+    if (clone.percent != null) bar.value = clone.percent;
+    panel.replaceChildren(h('div.clone-panel-content',
+      h('h2', App.basename(dir)),
+      clone.error ? h('p', { role: 'alert' }, clone.error) : bar,
+      clone.error ? null : h('p.hint', `${cloneText(clone)}${clone.detail ? ' · ' + clone.detail : ''}`),
+      clone.error ? h('div.clone-actions', h('button.btn', { onclick: () => P.close(dir) }, 'Remove project'),
+        h('button.btn.primary', { onclick: retry, disabled: !clone.url }, 'Retry')) :
+        h('button.btn', { onclick: () => P.close(dir) }, 'Cancel')));
+  }
+
   function card(dir) {
     const ideas = App.isIdeas(dir), name = ideas ? 'Ideas' : App.basename(dir);
     const active = dir === App.project;
+    const clone = P.cloning[dir];
     const jobs = state(dir).jobs || 0;
     const sessions = App.views.terminals.list.filter((t) => t.project === dir && t.alive).length;
     const cs = App.views.chat.stats(dir);
@@ -800,6 +875,7 @@
     h('span.pinfo',
       h('span.prow', h('span.pname', name),
         links.length ? h('span.plink', { title: 'Connected to ' + links.map(App.basename).join(', '), onclick: (e) => { e.stopPropagation(); pickLinks(dir, c); }, html: LINK_ICON + links.length }) : null),
+      clone ? h('span.pstat', clone.error ? 'Clone failed' : cloneText(clone)) : null,
       h('span.ppath', ideas ? 'Chat and forum' : App.tildify(App.dirname(dir))),
       stat.length ? h('span.pstat', stat) : null));
     return c;

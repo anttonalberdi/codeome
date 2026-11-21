@@ -94,6 +94,7 @@ const DEFAULTS = {
   projectNotify: {},    // project path → notification overrides; absent fields inherit
   projectIssues: {},      // project path → { enabled, enabledAt }; first enable time is an ISO string or null
   chatTabs: {},           // project → { open: [chat ids], active } for the chat tabs
+  cloneUrls: {},
   openProjects: [],       // project cards in the left column, in order
   projectColors: {},      // project → hue (0–359) of its card and title-bar tag; picked when first opened
   projectGroups: [],      // groups of cards, in order: { id, name, collapsed }

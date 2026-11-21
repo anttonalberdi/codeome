@@ -169,7 +169,7 @@ test('agent secret metadata exposes file kind and quit hooks clean up files', ()
     app: { on: (name, fn) => { hooks[name] = fn; } }, secretFileStore: { cleanupAll: () => cleaned.push(true) },
     awake: { track() {}, sync() {}, dispose() {} }, forumHost: { disposeAll: () => {} }, clearCopied: () => {}, stopLogins: () => {}, tunnel: null,
     heartbeatTimer: null, clearInterval: () => {}, flushRendererLogs: () => {}, crashlog: { markClean: () => {} },
-    remoteService: { stop() {} }, closeOutbox: () => cleaned.push('outbox'),
+    remoteService: { stop() {} }, clones: { stopAll() {} }, closeOutbox: () => cleaned.push('outbox'),
     notifyThrottle: { close: () => cleaned.push('notifications') }
   });
   hooks['before-quit']();
