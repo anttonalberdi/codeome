@@ -61,13 +61,17 @@
     }
 
     S.layout = () => {
+      // Flex-grow values summing to less than 1 leave part of the height unused, so scale the
+      // open sections' weights to sum to at least 1 (a lone open section takes everything).
+      const total = ids.filter(open).reduce((t, id) => t + weightOf(id), 0);
+      const scale = total > 0 && total < 1 ? 1 / total : 1;
       for (const id of ids) {
         const p = S.panes[id], c = cfgOf(id);
         p.el.hidden = S.hidden.has(id);
         p.el.classList.toggle('collapsed', !!c.collapsed);
         p.body.hidden = p.tools.hidden = !!c.collapsed;
         p.toggle.setAttribute('aria-expanded', String(!c.collapsed));
-        p.el.style.flex = c.collapsed ? '0 0 auto' : `${weightOf(id)} 1 0px`;
+        p.el.style.flex = c.collapsed ? '0 0 auto' : `${weightOf(id) * scale} 1 0px`;
       }
       // A handle shows between two shown sections, and works with an open one on both sides.
       S.el.querySelectorAll(':scope > .pane-resizer').forEach((rz) => {
