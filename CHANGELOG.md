@@ -2,10 +2,16 @@
 
 What changed in each version of Codeome, newest first. The version is the one in `package.json`, shown next to the name in the title bar. The agent kit installed into projects has its own version (`kit/manifest.json`), noted here when it changes.
 
-## Unreleased
+## 1.8.1 (2026-12-03)
 
 ### Added
 - **Expandable job cards in the Slurm view**: each job card has a `›` toggle that opens a table of its main details in place (state, partition, nodes, CPUs, memory, peak memory, GPUs, times, exit code, working folder, script and log paths), so you no longer need to open the job tab and read the raw `scontrol` text. Live jobs also show the fields `scontrol` gives; finished jobs show what the history gives. Expanded cards stay open across refreshes.
+- **Project search field**: a search field above the project column buttons filters projects by name; the matches open upwards.
+- **Filter in the Connect to projects popover**: a name filter field narrows the list of projects.
+- **Background clone from a git URL**: cloning no longer blocks. The project is declared at once, its card shows live progress, and its page shows a progress panel with a Cancel button.
+
+### Fixed
+- **Stacked sections fill the height**: in the Files, Git, Packages and Slurm views, a lone open section now takes the whole height of the block when the others are collapsed, even after the dividers have been dragged.
 
 ## 1.8.0 (2026-11-19)
 
