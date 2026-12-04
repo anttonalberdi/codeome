@@ -2,6 +2,16 @@
 
 What changed in each version of Codeome, newest first. The version is the one in `package.json`, shown next to the name in the title bar. The agent kit installed into projects has its own version (`kit/manifest.json`), noted here when it changes.
 
+## 1.9.1 (2026-12-04)
+
+### Fixed
+- **The agent browser now works on pages built from frames**, such as legacy journal and manuscript systems. `read_page`, `find` and `get_page_text` enter same-origin and cross-origin iframes and `<frame>` pages, tag what they find `[frame fN]`, and click, type, select and fill work inside them. Icon-only links and buttons get a label from their image, title and row (for example `edit (pencil), row: Nanna Gaun`), so `find("edit Nanna Gaun")` works. Native `alert` and `confirm` dialogs no longer hang the tools.
+- **Safer approvals in frames**: the confirmation gate now covers clicks inside frames, clicks by coordinates, `javascript:` links and forms with submit handlers; dropdown clicks are checked again after you approve; a form submit started from a dialog is held until approved; passwords and sensitive fields stay hidden in every frame; messages from frames do not reach `get_console`.
+
+### Added
+- **New browser tools for agents**: `read_table` lists the rows of a table or list with the refs of each row's actions (for walking long lists), `get_bounds` and `click_at` are a last resort when an element has no ref (`click_at` asks for approval like `click`), and `handle_dialog` accepts or dismisses a native dialog (dismissing never asks). `select_option` works on custom dropdowns by label, and `fill_form` reports the value each field holds afterwards.
+- Agent kit 0.9.8: the `/fill-form-from-csv` skill uses the new tools. Existing projects must update the kit to get it.
+
 ## 1.9.0 (2026-12-04)
 
 ### Added
