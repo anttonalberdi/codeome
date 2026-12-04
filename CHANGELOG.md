@@ -2,6 +2,11 @@
 
 What changed in each version of Codeome, newest first. The version is the one in `package.json`, shown next to the name in the title bar. The agent kit installed into projects has its own version (`kit/manifest.json`), noted here when it changes.
 
+## 1.9.0 (unreleased)
+
+### Added
+- **Sort projects by activity**: a toggle at the top of the Projects column switches between *Custom sorting* (your manual order and groups, as before) and *Sort by activity*, a flat list where projects whose agent needs you (a permission prompt or question) come first, then those with a finished task you have not seen, then those with running chats or agent jobs, then the rest in your manual order. Groups are hidden in activity mode and return in Custom mode, and your manual order is never changed; dragging cards and the Move up/down/group items are unavailable meanwhile. Terminals and Slurm jobs are not counted. The choice is remembered between sessions, and the collapsed column shows the toggle as C / A.
+
 ## 1.8.1 (2026-12-03)
 
 ### Added

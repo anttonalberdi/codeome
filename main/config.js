@@ -117,7 +117,7 @@ const DEFAULTS = {
   // panes: the Files view's sections (local / remote / storage) → { title, collapsed, weight };
   // pkgPanes: the same for the Packages view (python / r), plus shown: true|false for R;
   // transfer: the Transfer view → { left, right: { host, dirs }, queueH, parallel }.
-  ui: { projectsCollapsed: false, panes: {}, pkgPanes: {}, slurmPanes: {}, gitPanes: {}, transfer: {} },
+  ui: { projectsSort: 'custom', projectsCollapsed: false, panes: {}, pkgPanes: {}, slurmPanes: {}, gitPanes: {}, transfer: {} },
   recentFolders: [],
   transferFavs: { local: [], remote: [], storage: [] }  // favourite folders of the Transfer view, per host
 };

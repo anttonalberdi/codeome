@@ -12,6 +12,7 @@
   const P = { list: [], state: {}, cloning: {} }; // state[dir] = { remoteDir, jobs }
   App.views.projects = P;
   let el, dragging = null, draggingGroup = null, pending = 0;
+  let pointerInList = false, focusInList = false, renderPending = false;
   let issueCounts = {};
   let cloneRecovery;
   const cloneEvents = {};
@@ -46,6 +47,13 @@
       for (const dir of App.cfg.openProjects || []) if (App.cfg.cloneUrls[dir] && !P.cloning[dir] && !cloneCompleted[dir]) P.cloning[dir] = { url: App.cfg.cloneUrls[dir], error: 'Clone interrupted' };
       render();
     });
+    const finishDrag = () => {
+      if (!dragging && !draggingGroup) return;
+      // Let the target drop handler use the drag state before clearing it.
+      setTimeout(() => { dragging = draggingGroup = null; render(); }, 0);
+    };
+    document.addEventListener('dragend', finishDrag, true);
+    document.addEventListener('drop', finishDrag, true);
     // Dropping a folder from Finder opens it as a project.
     // Internal drags carry only text, so 'Files' alone tells a Finder drop apart (a card that re-renders
     // mid-drag never fires dragend and would leave `dragging` stale).
@@ -434,6 +442,15 @@
   const shown = () => [...App.cfg.projectGroups.flatMap(members), ...members(null)];
   function setGroup(dir, g) { if (App.isIdeas(dir)) return; if (g) App.cfg.projectGroup[dir] = g.id; else delete App.cfg.projectGroup[dir]; }
 
+  const activity = () => App.cfg.ui?.projectsSort === 'activity';
+  P.setSort = (sort) => {
+    if (dragging || draggingGroup || !['custom', 'activity'].includes(sort)) return;
+    App.cfg.ui = App.cfg.ui || {};
+    App.cfg.ui.projectsSort = sort;
+    App.saveConfig();
+    render();
+  };
+
   function saveOrder() {
     P.list = shown();
     App.cfg.openProjects = P.list.slice(); App.saveConfig();
@@ -449,6 +466,7 @@
 
   // pick: also offer the open projects as checkboxes, those in no group first.
   P.addGroup = async (pick) => {
+    if (activity()) pick = false;
     const loose = P.list.filter((d) => !groupOf(d)), grouped = P.list.filter((d) => groupOf(d));
     const choices = pick ? [...loose, ...grouped].filter((d) => !App.isIdeas(d)) : [];
     const v = await App.modal({
@@ -462,7 +480,8 @@
     const g = { id: 'g' + Date.now().toString(36), name, collapsed: false };
     App.cfg.projectGroups.push(g);
     choices.forEach((d, i) => { if (v['p' + i]) { setGroup(d, g); P.list.splice(P.list.indexOf(d), 1); P.list.push(d); } });
-    saveOrder();
+    if (activity()) { App.saveConfig(); render(); }
+    else saveOrder();
     return g;
   };
 
@@ -526,7 +545,7 @@
       onclick: () => toggleGroup(g),
       oncontextmenu: (e) => { e.preventDefault(); App.menu(e.clientX, e.clientY, groupMenu(g)); },
       ondragstart: (e) => { draggingGroup = g; dragging = null; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', g.name); },
-      ondragend: () => { draggingGroup = null; el.querySelectorAll('.drop-before,.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after')); },
+      ondragend: () => { draggingGroup = null; el.querySelectorAll('.drop-before,.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after')); /* Flush renders skipped during the drag. */ render(); },
       ondragover: (e) => {
         if (draggingGroup) {
           if (draggingGroup === g) return;
@@ -735,13 +754,21 @@
 
   function render() {
     if (!el) return;
+    if (dragging || draggingGroup || (activity() && (pointerInList || focusInList))) { renderPending = true; return; }
+    renderPending = false;
+    pointerInList = focusInList = false;
     renderClonePanel();
     const focused = el.contains(document.activeElement), fg = focused && document.activeElement.dataset.g;
+    const fd = focused && document.activeElement.dataset.dir, fs = focused && document.activeElement.dataset.sort;
     const keepTop = el.querySelector('.proj-list')?.scrollTop || 0;
     el.innerHTML = '';
     // Dropping a card on the empty part of the list takes it out of its group.
     const list = h('div.proj-list', {
       role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': 'Projects',
+      onmouseenter: () => { pointerInList = true; },
+      onmouseleave: () => { pointerInList = false; if (renderPending) render(); },
+      onfocusin: () => { focusInList = true; },
+      onfocusout: (e) => { if (!list.contains(e.relatedTarget)) { focusInList = false; if (renderPending) render(); } },
       onclick: (e) => { if (e.target === list && !App.isIdeas()) P.openIdeas(); },
       ondragover: (e) => { if (dragging && groupOf(dragging) && !e.target.closest('.pg')) e.preventDefault(); },
       ondrop: (e) => {
@@ -751,17 +778,27 @@
         moveTo(dir, null);
       }
     });
-    App.cfg.projectGroups.forEach((g) => list.append(groupBlock(g)));
-    members(null).filter((dir) => !App.isIdeas(dir)).forEach((dir) => list.append(card(dir)));
+    if (activity()) {
+      ProjectSort.sortByActivity(P.list.filter((dir) => !App.isIdeas(dir)), (dir) =>
+        ({ ...App.views.chat.stats(dir), jobs: state(dir).jobs })).forEach((dir) => list.append(card(dir)));
+    } else {
+      App.cfg.projectGroups.forEach((g) => list.append(groupBlock(g)));
+      members(null).filter((dir) => !App.isIdeas(dir)).forEach((dir) => list.append(card(dir)));
+    }
     const collapsed = !!App.cfg.ui.projectsCollapsed;
-    el.append(list, searchBox(), h('div.proj-foot',
+    const top = h('div.proj-top', { role: 'group', 'aria-label': 'Project sorting' },
+      ...[['custom', 'Custom', 'Custom sorting'], ['activity', 'Activity', 'Sort by activity']].map(([value, label, title]) =>
+        h('button.proj-sort' + ((activity() ? 'activity' : 'custom') === value ? '.active' : ''), {
+          title, 'aria-label': title, 'aria-pressed': String((activity() ? 'activity' : 'custom') === value), 'data-sort': value, onclick: () => P.setSort(value)
+        }, h('span.proj-sort-label', label), h('span.proj-sort-short', value === 'custom' ? 'C' : 'A'))));
+    el.append(top, list, searchBox(), h('div.proj-foot',
       h('button.proj-add', { title: App.uiText('Open a project (⌘O)'), 'aria-label': 'Open a project', onclick: () => P.open() }, h('span', { html: App.icons.plus }), collapsed ? null : h('span', 'Project')),
-      h('button.proj-add', { title: 'New group of projects', 'aria-label': 'New group of projects', onclick: () => P.addGroup(true) }, h('span', { html: collapsed ? GROUP_ICON : App.icons.plus }), collapsed ? null : h('span', 'Group')),
-      h('button.proj-add', { title: 'Project groups', 'aria-label': 'Project groups', onclick: (e) => savedGroupsPopover(e.currentTarget) }, h('span', { html: GROUP_ICON }), collapsed ? null : h('span', 'Saved')),
+      h('button.proj-add', { title: activity() ? 'Switch to Custom sorting to use groups' : 'New group of projects', 'aria-label': 'New group of projects', disabled: activity(), onclick: () => P.addGroup(true) }, h('span', { html: collapsed ? GROUP_ICON : App.icons.plus }), collapsed ? null : h('span', 'Group')),
+      h('button.proj-add', { title: activity() ? 'Switch to Custom sorting to use groups' : 'Project groups', 'aria-label': 'Project groups', disabled: activity(), onclick: (e) => savedGroupsPopover(e.currentTarget) }, h('span', { html: GROUP_ICON }), collapsed ? null : h('span', 'Saved')),
       h('button.proj-fold', { title: collapsed ? 'Show project names' : 'Hide project names', 'aria-label': collapsed ? 'Expand project column' : 'Collapse project column', onclick: toggleCollapsed },
         h('span', { html: `<svg viewBox="0 0 16 16"><path d="${collapsed ? 'm6 4 4 4-4 4' : 'm10 4-4 4 4 4'}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>` }))));
     list.scrollTop = keepTop;
-    if (focused) { const a = (fg && el.querySelector(`.pg-head[data-g="${fg}"]`)) || el.querySelector('.proj.active') || el.querySelector('.proj-add'); if (a) a.focus({ preventScroll: true }); }
+    if (focused) { const a = (fd && [...el.querySelectorAll('.proj')].find((c) => c.dataset.dir === fd)) || (fs && el.querySelector(`.proj-sort[data-sort="${fs}"]`)) || (fg && el.querySelector(`.pg-head[data-g="${fg}"]`)) || el.querySelector('.proj.active') || el.querySelector('.proj-add'); if (a) a.focus({ preventScroll: true }); }
   }
   // Find-a-project field above the footer buttons; its matches open upwards. Built once so typing survives re-renders.
   let search = null;
@@ -848,7 +885,7 @@
     ].filter(Boolean);
     const label = [name, cs.waiting ? `${cs.waiting} chat${cs.waiting > 1 ? 's' : ''} waiting for you` : '', working ? workingText : '', jobs ? `${jobs} agent job${jobs > 1 ? 's' : ''} running` : '', cs.unread ? `${cs.unread} unseen agent repl${cs.unread > 1 ? 'ies' : 'y'}` : '', issues ? `${issues} unseen GitHub issue${issues > 1 ? 's' : ''}` : '', sessions ? `${sessions} live session${sessions > 1 ? 's' : ''}` : '', unsaved ? `${unsaved} unsaved file${unsaved > 1 ? 's' : ''}` : '', linkText].filter(Boolean).join(', ');
     const c = h('div.proj.ptint' + (active ? '.active' : ''), {
-      role: 'tab', 'aria-selected': String(active), 'aria-label': label, tabindex: active ? '0' : '-1', draggable: String(!ideas),
+      role: 'tab', 'data-dir': dir, 'aria-selected': String(active), 'aria-label': label, tabindex: active ? '0' : '-1', draggable: String(!ideas && !activity()),
       title: ideas ? 'Chat and forum with no project' : App.tildify(dir), style: '--ph: ' + colorOf(dir),
       onclick: () => { if (active && !ideas) P.openIdeas(); else P.switchTo(dir); },
       onauxclick: (e) => { if (e.button === 1) P.close(dir); },
@@ -861,8 +898,8 @@
           if (next) next.focus();
         } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); P.switchTo(dir); }
       },
-      ondragstart: (e) => { if (ideas) { e.preventDefault(); return; } dragging = dir; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dir); },
-      ondragend: () => { dragging = null; el.querySelectorAll('.drop-before,.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after')); },
+      ondragstart: (e) => { if (ideas || activity()) { e.preventDefault(); return; } dragging = dir; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dir); },
+      ondragend: () => { dragging = null; el.querySelectorAll('.drop-before,.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after')); /* Flush renders skipped during the drag. */ render(); },
       ondragover: (e) => {
         if (!dragging || dragging === dir) return;
         e.preventDefault();
@@ -904,13 +941,13 @@
       { label: 'Copy path', run: () => navigator.clipboard.writeText(dir) },
       { label: 'Connect to projects…', run: () => pickLinks(dir, card) },
       dir === App.project && App.views.packages.r.detected && !App.views.packages.r.project ? { label: 'Set up as R project…', run: () => App.views.packages.setupRProject() } : null,
-      '-',
-      { label: 'Move up', disabled: i <= 0, run: () => move(dir, -1) },
-      { label: 'Move down', disabled: i >= near.length - 1, run: () => move(dir, 1) },
-      '-',
-      ...App.cfg.projectGroups.filter((x) => x !== g).map((x) => ({ label: `Move to ${x.name}`, run: () => moveTo(dir, x) })),
-      { label: 'Move to a new group…', run: async () => { const x = await P.addGroup(); if (x) moveTo(dir, x); } },
-      g ? { label: `Remove from ${g.name}`, run: () => moveTo(dir, null) } : null,
+      ...(!activity() ? ['-'] : []),
+      !activity() ? { label: 'Move up', disabled: i <= 0, run: () => move(dir, -1) } : null,
+      !activity() ? { label: 'Move down', disabled: i >= near.length - 1, run: () => move(dir, 1) } : null,
+      ...(!activity() ? ['-'] : []),
+      ...App.cfg.projectGroups.filter((x) => !activity() && x !== g).map((x) => ({ label: `Move to ${x.name}`, run: () => moveTo(dir, x) })),
+      !activity() ? { label: 'Move to a new group…', run: async () => { const x = await P.addGroup(); if (x) moveTo(dir, x); } } : null,
+      !activity() && g ? { label: `Remove from ${g.name}`, run: () => moveTo(dir, null) } : null,
       '-',
       { label: 'Close project', key: App.uiText('⇧⌘W'), danger: true, run: () => P.close(dir) }
     ];

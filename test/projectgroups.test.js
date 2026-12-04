@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function load() {
+function load(instrument = false) {
   const writes = [], prompts = [], toasts = [], checked = [];
   const valid = new Set(['/projects/alpha', '/projects/beta', '/projects/gamma', '/projects/ideas']);
   const nodes = {
@@ -24,7 +24,16 @@ function load() {
     saveConfig: async () => { writes.push(JSON.parse(JSON.stringify(App.cfg))); }
   };
   const codeome = { local: { list: async (dir) => valid.has(dir) ? { cwd: dir, entries: [] } : { error: 'ENOENT' } } };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8'),
+  let source = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  if (instrument) source = source.replace('  P.init = () => {', `  P.testRender = {
+    setup: (node) => { el = node; },
+    interact: (pointer, focus) => { pointerInList = pointer; focusInList = focus; },
+    drag: (value) => { dragging = value; },
+    render: () => render(),
+    pending: () => renderPending
+  };
+  P.init = () => {`);
+  vm.runInNewContext(source,
     { App, codeome, document: { getElementById: (id) => nodes[id], title: '', hidden: true } });
   return { App, P: App.views.projects, writes, prompts, toasts, checked, valid };
 }
@@ -106,4 +115,34 @@ test('missing linked folders are omitted, and an empty result does not prompt', 
   assert.equal(prompts.length, 1);
   assert.deepEqual(plain(prompts[0].fields.map((field) => field.label)), ['/projects/gamma']);
   assert.deepEqual(plain(P.list), ['/projects/alpha', '/projects/beta']);
+});
+
+test('project sort toggle persists without changing manual order', () => {
+  const { App, P, writes } = load();
+  App.cfg.ui = {};
+  App.cfg.openProjects = ['/projects/beta', '/projects/alpha'];
+  P.list = App.cfg.openProjects.slice();
+  P.setSort('activity');
+  assert.equal(writes.at(-1).ui.projectsSort, 'activity');
+  assert.deepEqual(plain(App.cfg.openProjects), ['/projects/beta', '/projects/alpha']);
+  assert.deepEqual(plain(P.list), ['/projects/beta', '/projects/alpha']);
+  P.setSort('custom');
+  assert.equal(writes.at(-1).ui.projectsSort, 'custom');
+  assert.deepEqual(plain(writes.at(-1).openProjects), ['/projects/beta', '/projects/alpha']);
+});
+
+test('activity renders defer during list interaction and sorting cannot change during a drag', () => {
+  const { App, P, writes } = load(true);
+  App.cfg.ui = { projectsSort: 'activity' };
+  P.testRender.setup({});
+  P.testRender.interact(true, false);
+  P.testRender.render();
+  assert.equal(P.testRender.pending(), true);
+  P.testRender.interact(false, true);
+  P.testRender.render();
+  assert.equal(P.testRender.pending(), true);
+  P.testRender.drag('/projects/alpha');
+  P.setSort('custom');
+  assert.equal(App.cfg.ui.projectsSort, 'activity');
+  assert.equal(writes.length, 0);
 });

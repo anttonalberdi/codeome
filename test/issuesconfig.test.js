@@ -101,3 +101,9 @@ test('notification settings load and save discard invalid and prototype fields',
   assert.equal(Object.hasOwn(roundTrip.notifications.events, 'unknown'), false);
   assert.deepEqual(roundTrip.projectNotify['/work/a'], { enabled: false, minSeconds: 5, events: { incoming: false } });
 });
+
+test('project sorting defaults to custom and preserves activity', () => {
+  assert.equal(config.DEFAULTS.ui.projectsSort, 'custom');
+  assert.equal(load({}).ui.projectsSort, 'custom');
+  assert.equal(load({ ui: { projectsSort: 'activity' } }).ui.projectsSort, 'activity');
+});
