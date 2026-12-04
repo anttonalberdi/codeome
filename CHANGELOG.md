@@ -2,9 +2,11 @@
 
 What changed in each version of Codeome, newest first. The version is the one in `package.json`, shown next to the name in the title bar. The agent kit installed into projects has its own version (`kit/manifest.json`), noted here when it changes.
 
-## 1.9.0 (unreleased)
+## 1.9.0 (2026-12-04)
 
 ### Added
+- **Browser for agents**: a Browser tab (globe button in the rail) is a web browser inside Codeome that you and your Claude agents share. You sign in to a site yourself, in a persistent profile of its own that is shared by all projects; an agent can then read pages and fill in forms there while you watch. It has no tool that returns your passwords or cookies, or that runs JavaScript in a page. Agents may only use sites you approve per project (*Once*, *Always for this project* or *Never*); local and private addresses are blocked unless you allow them; a confirmation gate asks before form submits and risky buttons; *Pause* / *Take over* stops an agent at once; secrets can be typed by name without the agent seeing them; downloads land in `.codeome/browser/downloads/` and are treated as untrusted; long jobs run as tracked runs with a card, a log and resume after a crash. Settings → *Browser* holds the rules. Claude chats only. See [Browser](/guide/browser) and [Agent browser internals](/reference/agent-browser-internals).
+- **`/fill-form-from-csv` skill** (agent kit 0.9.7): walks an agent through entering the rows of a CSV into a web form in the Browser tab, with three trial rows you check first, then the rest, with a card, a log and resume. Part of the web stack group; existing projects must update the kit to get it.
 - **Sort projects by activity**: a toggle at the top of the Projects column switches between *Custom sorting* (your manual order and groups, as before) and *Sort by activity*, a flat list where projects whose agent needs you (a permission prompt or question) come first, then those with a finished task you have not seen, then those with running chats or agent jobs, then the rest in your manual order. Groups are hidden in activity mode and return in Custom mode, and your manual order is never changed; dragging cards and the Move up/down/group items are unavailable meanwhile. Terminals and Slurm jobs are not counted. The choice is remembered between sessions, and the collapsed column shows the toggle as C / A.
 
 ## 1.8.1 (2026-12-03)
