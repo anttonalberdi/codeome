@@ -26,7 +26,7 @@ test('chat start resolves a saved code clash before session environment and resp
     fs: { existsSync: () => true }, path, ChatCode,
     chat: { engineOf: () => 'claude', listChats: () => [{ id: 'saved', code: 'BCDF' }],
       loadChat: () => null, Session, buildArgs: (options) => { promptCode = options.code; return []; }, isJobRunner: () => false },
-    scratch: { isScratch: (project) => project.includes('/scratch/') }, kit: { status: () => ({ installed: false }) },
+    browserBrokerSvc: { address: null }, browserMcpConfig: () => '', browserMcpRevoke() {}, scratch: { isScratch: (project) => project.includes('/scratch/') }, kit: { status: () => ({ installed: false }) },
     claudeCmd: () => 'claude', launchOn: () => ({ info: { name: 'default' }, env: {}, unset: [] }),
     cfg: { accounts: { claude: { list: [] } }, secrets: [], notifications: NotifySettings.sanitize(),
       projectNotify: { '/project': { events: { ask: false } }, '/Users/me/.codeome/scratch/Ideas': { sound: false } } }, augmentedEnv: (env) => env,

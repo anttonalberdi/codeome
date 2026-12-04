@@ -37,7 +37,7 @@
   const ENGINE_NAME = { claude: 'Claude', codex: 'Codex', cross: 'the other engine' };
   const MODEL_RE = /^(?!-)[\w.:/[\]-]{1,80}$/;
   const SECTIONS = [
-    ['projects', 'Projects'], ['hpc', 'HPC'], ['storage', 'Storage'], ['transfer', 'Transfer'], ['agents', 'Agents'], ['policy', 'Agent policy'], ['notifications', 'Notifications'], ['accounts', 'Accounts & limits'], ['r', 'R'], ['python', 'Python'], ['figures', 'Figures'],
+    ['projects', 'Projects'], ['hpc', 'HPC'], ['storage', 'Storage'], ['transfer', 'Transfer'], ['agents', 'Agents'], ['policy', 'Agent policy'], ['browser', 'Browser'], ['notifications', 'Notifications'], ['accounts', 'Accounts & limits'], ['r', 'R'], ['python', 'Python'], ['figures', 'Figures'],
     ['git', 'Git & GitHub'], ['publishing', 'Zenodo & PyPI'], ['secrets', 'Secrets'], ['phone', 'Phone companion'], ['appearance', 'Appearance'], ['mac', App.uiText('This Mac')]
   ];
   const ALIAS = { github: 'git', zenodo: 'publishing', pypi: 'publishing', erda: 'storage', tokens: 'secrets' };
@@ -184,7 +184,7 @@
   // ---------- render ----------
   // Only the chosen section is built; the live parts (setup checklist, team) exist only while it shows.
   const BUILD = {
-    hpc: hpcSection, storage: storageSection, transfer: transferSection, agents: agentsSection, policy: policySection, accounts: accountsSection, r: rSection,
+    hpc: hpcSection, storage: storageSection, transfer: transferSection, agents: agentsSection, policy: policySection, browser: browserSection, accounts: accountsSection, r: rSection,
     projects: projectsSection, python: pythonSection, figures: figuresSection, git: gitSection, publishing: publishingSection, secrets: secretsSection, phone: phoneSection, appearance: appearanceSection, notifications: notificationsSection, mac: macSection
   };
   let showSeq = 0;
@@ -497,6 +497,31 @@
     renderPolicyRows();
     return section('policy', 'Agent policy', 'Defaults for all projects. These apply to every project unless the project overrides them in Project settings.',
       card('Defaults for all projects', policyRowsHost));
+  }
+
+  // ---------- browser ----------
+  // The rules for the agent browser of the open project. They are kept and enforced by the main process; changes apply to the next call.
+  async function browserSection() {
+    const project = App.project;
+    if (!project || App.isIdeas()) return section('browser', 'Browser', 'The sites an agent may use in the Browser tab, and when it must ask you first. Open a project to set them.');
+    let st = await codeome.browser.policy(project);
+    const save = async (patch) => { const r = await codeome.browser.setPolicy(project, patch); if (r.error) return App.err(r.error); st = r; flash(); };
+    const redraw = () => { if (current === 'browser') sections.browser.replaceWith(browserSection2()); };
+    const sites = (title, key, empty) => card(title, st[key].length
+      ? st[key].map((host) => h('div.sp-row', h('div.sp-label', h('label', host)), h('div.sp-ctl', h('button.btn.small', { 'aria-label': 'Remove ' + host, onclick: async () => { await save({ [key]: st[key].filter((x) => x !== host) }); redraw(); } }, 'Remove'))))
+      : h('div.sp-empty', empty));
+    const browserSection2 = () => section('browser', 'Browser', 'What agents may do in the Browser tab of ' + App.basename(project) + '. A site that is not listed is asked about in the chat first: Once, Always for this project, or Never. Local and private addresses, and file:, data: and javascript: pages, are blocked unless you allow local ones here.',
+      sites('Approved sites', 'allow', 'None yet. Sites you answer "Always for this project" appear here.'),
+      sites('Blocked sites', 'never', 'None.'),
+      card('Rules',
+        row('Pause between actions', h('input', { type: 'number', min: '0', max: '60000', step: '100', value: String(st.delay), 'aria-label': 'Milliseconds between actions',
+          onchange: async (e) => { await save({ delay: Number(e.target.value) }); e.target.value = String(st.delay); } }), 'Milliseconds the agent waits between actions.'),
+        row('Allow local addresses', h('label.check', h('input', { type: 'checkbox', checked: st.allowLocal, onchange: (e) => save({ allowLocal: e.target.checked }) }), 'Allow'), 'localhost, 127.0.0.1, private ranges and .local names. Off by default.'),
+        row('Ask before every submit', h('label.check', h('input', { type: 'checkbox', checked: st.gateEverySubmit, onchange: (e) => save({ gateEverySubmit: e.target.checked }) }), 'Ask'), 'The agent cannot submit a form, or press Enter in one, until you approve it in the chat.'),
+        row('Also ask when a button says', h('input', { type: 'text', value: st.keywords.join(', '), spellcheck: 'false', 'aria-label': 'Keywords',
+          onchange: async (e) => { await save({ keywords: e.target.value.split(/[,\n]/).map((x) => x.trim()).filter(Boolean) }); e.target.value = st.keywords.join(', '); } }),
+          'Comma-separated words. A rough extra safeguard that catches controls that do not look like submit buttons; it can miss things.')));
+    return browserSection2();
   }
 
   // ---------- agents ----------

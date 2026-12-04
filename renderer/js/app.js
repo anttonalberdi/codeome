@@ -286,6 +286,7 @@
     'next-chat': () => { App.setView('agents'); App.views.agents.show('chat'); App.views.chat.cycle(1); },
     'prev-chat': () => { App.setView('agents'); App.views.agents.show('chat'); App.views.chat.cycle(-1); },
     transfer: () => !App.isIdeas() && App.views.transfer.open(),
+    browser: () => !App.isIdeas() && App.views.browser.open(),
     'view-publish': () => App.setView('publish'), 'view-packages': () => App.setView('packages'), 'view-plots': () => App.setView('plots'), 'view-projectSettings': () => App.setView('projectSettings'), 'view-agents': () => App.setView('agents'),
     'toggle-panel': () => !App.isIdeas() && App.views.terminals.togglePanel(), 'new-terminal': () => !App.isIdeas() && App.views.terminals.localShell(),
     'new-hpc-terminal': () => !App.isIdeas() && App.views.terminals.hpcShell(), 'r-console': () => !App.isIdeas() && App.views.terminals.rConsole(), preview: () => !App.isIdeas() && App.views.editor.previewCurrent()

@@ -58,6 +58,10 @@ const updates = require('./updates');
 const vpn = require('./vpn');
 const login = require('./login');
 const gdoc = require('./gdoc');
+const browser = require('./browser');
+const browserBroker = require('./browser-broker');
+const { createRuns: createBrowserRuns } = require('./browser-runs');
+const { createPolicy: createBrowserPolicy, settingsOf: browserSettingsOf } = require('./browser-policy');
 const secrets = require('./secrets');
 const secretsSync = require('./secrets-sync');
 const { createStore } = require('./secret-files');
@@ -173,7 +177,7 @@ function createWindow() {
     if (details.level === 'error' || level === 3) logRendererLine(String(details.message || message).slice(0, 2000), 'renderer console');
   });
   win.on('focus', () => { if (issuePoller) issuePoller.refresh(); });
-  win.on('closed', () => { gdoc.closeAll(win); clearRemoteTabs(); win = null; });
+  win.on('closed', () => { gdoc.closeAll(win); browser.closeAll(win); clearRemoteTabs(); win = null; });
 }
 
 function buildMenu() {
@@ -419,7 +423,7 @@ ipcMain.handle('config:set', (_e, c) => {
   const secretsChanged = syncShape(c.secrets) !== syncShape(cfg.secrets);
   const oldSecrets = cfg.secrets || [];
   cfg = config.save({ ...c, gitAccounts: cfg.gitAccounts, projectAccounts: cfg.projectAccounts,
-    projectIssues: cfg.projectIssues, remoteDevices: cfg.remoteDevices,
+    projectIssues: cfg.projectIssues, remoteDevices: cfg.remoteDevices, browserPolicy: cfg.browserPolicy,
     notifications: notifySettings.sanitize(c.notifications),
     projectNotify: notifySettings.sanitizeProject(c.projectNotify) });
   if (typeof remote !== 'undefined' && remote?.events) {
@@ -671,6 +675,16 @@ ipcMain.handle('gdoc:reload', (_e, id) => gdoc.reload(id));
 ipcMain.on('gdoc:place', (_e, { id, bounds }) => gdoc.place(id, bounds));
 ipcMain.on('gdoc:dark', (_e, { id, on }) => gdoc.setDark(id, on));
 ipcMain.on('gdoc:close', (_e, { id }) => gdoc.close(id, win));
+
+// ---------- Browser tab ----------
+ipcMain.handle('browser:open', (_e, { id, project }) => browser.open(win, id, send, project ? expandHome(project) : ''));
+ipcMain.handle('browser:navigate', (_e, { id, url }) => browser.navigate(id, url));
+ipcMain.on('browser:history', (_e, { id, action }) => browser.history(id, action));
+ipcMain.handle('browser:newPage', (_e, { id, url }) => browser.newPage(id, url));
+ipcMain.on('browser:switchPage', (_e, { id, pageId }) => browser.switchPage(id, pageId));
+ipcMain.on('browser:closePage', (_e, { id, pageId }) => browser.closePage(id, pageId));
+ipcMain.on('browser:place', (_e, { id, bounds }) => browser.place(id, bounds));
+ipcMain.on('browser:close', (_e, { id }) => browser.close(id, win));
 
 // ---------- local files ----------
 ipcMain.handle('local:list', async (_e, dir) => {
@@ -1510,6 +1524,57 @@ ipcMain.handle('jobs:pause', (_e, { project, id }) => jobs.pause(project, id));
 ipcMain.handle('jobs:resume', (_e, { project, id }) => jobs.resume(project, id));
 ipcMain.handle('jobs:clear', (_e, project) => jobs.clear(project));
 ipcMain.handle('tasks:progress', (_e, { project, keys }) => jobs.tasks.progress(project, keys));
+ipcMain.handle('tasks:read', (_e, { project, key }) => jobs.tasks.read(project, key));
+
+// ---------- Agent browser broker ----------
+// Claude chats reach the Browser tab through a stdio MCP server (browser-mcp.js) that relays to this broker.
+const BROWSER_MCP = 'codeome-browser';
+// Run cards and the action log of the agent browser (.codeome/jobs/.tasks/<key>, .codeome/browser/runs); secrets are scrubbed by the policy.
+const browserRuns = createBrowserRuns({ scrub: (text, ctx) => browserPolicy.redact(text, ctx) });
+const browserPolicy = createBrowserPolicy({
+  settings: (project) => (cfg.browserPolicy || {})[project],
+  update: (project, fn) => { cfg.browserPolicy = { ...(cfg.browserPolicy || {}), [project]: fn((cfg.browserPolicy || {})[project] || {}) }; try { config.save(cfg); } catch (e) { console.error('browser policy', e); } send('browser:policy', { project }); },
+  // A question about the browser is a card in the chat that asked it (the same card as an AskUserQuestion), so it also reaches the phone.
+  ask: (ctx, req) => { const s = chats.get(ctx.chatId); return s && s.askLocal ? s.askLocal(req) : Promise.resolve(null); },
+  dismiss: (ctx) => { const s = chats.get(ctx.chatId); if (s && s.cancelLocal) s.cancelLocal(); },
+  // The secrets the project's agents may use (agents on, open to this project); file secrets are left out.
+  secrets: (project) => secrets.envFor(cfg.secrets, 'agents', config.getSecret, project),
+  onAgent: (project, state) => { browserRuns.setPaused(project, state.paused); send('browser:agent', { project, ...state }); }
+});
+browser.setGuard((project, url) => browserPolicy.guard(project, url), (project, host, addrs, why) => browserPolicy.guardAddress(project, host, addrs, why));
+const browserBrokerSvc = browserBroker.createBroker({
+  host: browserBroker.createHost({ browser, ensure: async (project) => { send('browser:ensure', { project }); } }),
+  policy: browserPolicy,
+  runs: browserRuns,
+  log: (entry) => { browserRuns.logCall(entry); try { crashlog.log('info', 'agent browser', entry); } catch {} }
+});
+ipcMain.handle('browser:policy', (_e, { project }) => browserSettingsOf((cfg.browserPolicy || {})[project]));
+ipcMain.handle('browser:policySet', (_e, { project, patch }) => {
+  if (typeof project !== 'string' || !project || !patch || typeof patch !== 'object') return { error: 'Bad request.' };
+  const next = browserSettingsOf({ ...browserSettingsOf((cfg.browserPolicy || {})[project]), ...patch });
+  cfg.browserPolicy = { ...(cfg.browserPolicy || {}), [project]: next };
+  try { config.save(cfg); } catch (e) { return { error: e.message }; }
+  return next;
+});
+ipcMain.handle('browser:pause', (_e, { project, paused }) => browserPolicy.setPaused(project, !!paused));
+ipcMain.handle('browser:agentState', (_e, { project }) => browserPolicy.state(project));
+const browserMcpDir = () => path.join(app.getPath('userData'), 'browser-mcp');
+// The MCP server runs under the app's own binary as plain Node. In a packaged app the script is unpacked from the asar.
+const browserMcpScript = () => path.join(__dirname, 'browser-mcp.js').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+// A private config file per chat (it holds the chat's token, so it is not put on the command line); returns its path.
+function browserMcpConfig(chatId, project) {
+  const token = browserBrokerSvc.register(chatId, project);
+  const file = path.join(browserMcpDir(), chatId + '.json');
+  fs.mkdirSync(browserMcpDir(), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { [BROWSER_MCP]: { command: process.execPath, args: [browserMcpScript()],
+    env: { ELECTRON_RUN_AS_NODE: '1', BROWSER_SOCKET: browserBrokerSvc.address, BROWSER_TOKEN: token, BROWSER_PROJECT: project } } } }), { mode: 0o600 });
+  return file;
+}
+function browserMcpRevoke(chatId) {
+  browserBrokerSvc.revoke(chatId);
+  try { fs.rmSync(path.join(browserMcpDir(), chatId + '.json'), { force: true }); } catch {}
+}
+browserBrokerSvc.start().catch((e) => console.error('browser broker', e));
 
 // ---------- agent chat ----------
 // One headless Claude Code orchestrator per conversation; see chat.js.
@@ -1565,7 +1630,8 @@ function createAgentSession({ id, project, engine, account, resume, mode, meter,
       instructions: forum ? chat.forumPrompt(project) + policy.policyPrompt(policyAtSpawn) : chat.codexPrompt({ kitInstalled, linked, hpc: cfg.hpc, secrets: secretsInfo, persona, cwd: project, policyAtSpawn, code }), model: chatDefaults.codexModel, effort: chatDefaults.codexEffort });
   } else {
     if (linked.length) env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD = '1';
-    s = new chat.Session({ id, cwd: project, shell: loginShell(), bin, args: chat.buildArgs({ id, resume, mode, kitInstalled, extra, model: chatDefaults.model, effort: chatDefaults.effort, linked, hpc: cfg.hpc, secrets: secretsInfo, settings: statusline && statusline.settings, persona, cwd: project, policyAtSpawn, code: forum ? undefined : code, ...(forum ? { prompt: chat.forumPrompt(project) } : {}) }), env, prefix, autoAllow: forum ? () => false : autoAllow, meter: meterOpt, policy: livePolicy, mode, getTitle });
+    s = new chat.Session({ id, cwd: project, shell: loginShell(), bin, args: chat.buildArgs({ id, resume, mode, kitInstalled, extra, model: chatDefaults.model, effort: chatDefaults.effort, linked, hpc: cfg.hpc, secrets: secretsInfo, settings: statusline && statusline.settings, mcpConfig: forum || !browserBrokerSvc.address ? '' : browserMcpConfig(id, project), persona, cwd: project, policyAtSpawn, code: forum ? undefined : code, ...(forum ? { prompt: chat.forumPrompt(project) } : {}) }), env, prefix, autoAllow: forum ? () => false : autoAllow, meter: meterOpt, policy: livePolicy, mode, getTitle });
+    s.on('exit', () => browserMcpRevoke(id));
     s.on('rateLimits', (rl) => { if (rl) { try { chat.recordUsage(dir, rl); } catch (e) { console.error('chat usage', e); } } });
   }
   s.permissionMode = mode;
@@ -1995,3 +2061,4 @@ app.on('before-quit', () => {
 });
 app.on('will-quit', () => { try { if (secretFileStore) secretFileStore.cleanupAll(); } catch {} });
 app.on('window-all-closed', () => { clones.stopAll(); forumHost.disposeAll(); stopLogins(); if (tunnel) tunnel.stop(); for (const p of ptys.values()) { try { p.kill(); } catch {} } for (const c of chats.values()) c.stop(); if (process.platform !== 'darwin') app.quit(); });
+app.on('quit', () => { try { browserBrokerSvc.close(); } catch {} });

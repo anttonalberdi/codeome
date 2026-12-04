@@ -120,7 +120,24 @@ function taskProgress(project, keys) {
   return Object.fromEntries(entries);
 }
 
-const tasks = { progress: taskProgress };
+// The brief, action log and result a task (an agent browser run) keeps next to its progress.json, each tailed to 256 KB.
+function taskRead(project, key) {
+  const out = { brief: '', log: '', result: '' };
+  if (typeof project !== 'string' || !path.isAbsolute(project) || typeof key !== 'string' || !/^[A-Za-z0-9][\w.-]{0,63}$/.test(key) || key.includes('..')) return out;
+  const dir = path.join(jobsDir(project), '.tasks', key);
+  try { for (const parent of [path.join(project, '.codeome'), jobsDir(project), path.dirname(dir), dir]) if (!fs.lstatSync(parent).isDirectory()) return out; } catch { return out; }
+  for (const [part, file] of [['brief', 'brief.md'], ['log', 'log.txt'], ['result', 'result.md']]) {
+    try {
+      const p = path.join(dir, file), st = fs.lstatSync(p);
+      if (!st.isFile()) continue;
+      const max = 256 * 1024, fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      try { const n = Math.min(st.size, max), b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, st.size - n); out[part] = (st.size > max ? '…\n' : '') + b.toString('utf8'); } finally { fs.closeSync(fd); }
+    } catch {}
+  }
+  return out;
+}
+
+const tasks = { progress: taskProgress, read: taskRead };
 
 function estimateJobs(jobs, now) {
   const samples = new Map();

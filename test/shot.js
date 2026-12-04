@@ -504,6 +504,12 @@ app.whenReady().then(() => {
           !visible.tooltip.includes('GHJK · ') || !visible.tooltip.includes('BCDF Update parser (Claude): renderer/js/chat.js — note: Parser edits need review.'))
         throw new Error('Collision UI is missing its notice, codes, ellipsis, badges, summary or tooltip.');
     }
+    if (scenario === 'browser') {
+      await win.webContents.executeJavaScript(`App.views.browser.open(); 0`);
+      await new Promise((r) => setTimeout(r, 600));
+      await win.webContents.executeJavaScript(`codeome.browser.navigate(App.views.editor.tabs.find((t) => t.key === 'browser').id, 'https://example.org'); 0`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
     if (scenario === 'stats') {
       const id = await win.webContents.executeJavaScript('App.views.chat.current().id');
       const say = (msg) => win.webContents.send('chat:event', { id, msg });

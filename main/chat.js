@@ -190,8 +190,8 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 // extra: words after the CLI name in the configured command (e.g. --model opus).
 // linked: folders of the projects connected to this one. hpc: the HPC settings (host, agentRoot).
-// secrets: see secretsPrompt.
-function buildArgs({ id, resume, mode, kitInstalled, extra = [], model = '', effort = '', linked = [], hpc = null, secrets = null, settings = '', persona, prompt, cwd, policyAtSpawn, code }) {
+// secrets: see secretsPrompt. mcpConfig: a path to (or the JSON of) an MCP server config; nothing secret goes on the command line.
+function buildArgs({ id, resume, mode, kitInstalled, extra = [], model = '', effort = '', linked = [], hpc = null, secrets = null, settings = '', mcpConfig = '', persona, prompt, cwd, policyAtSpawn, code }) {
   const args = [...withFlag(withModel(extra, model), '--effort', EFFORTS.includes(effort) ? effort : ''), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--append-system-prompt', (prompt === undefined ? (personaPrompt(persona, kitInstalled, cwd) || systemPrompt(kitInstalled, undefined, cwd)) + linkedPrompt(linked, kitInstalled) + hpcPrompt(hpc) + secretsPrompt(secrets) : prompt) + projectPolicy.policyPrompt(policyAtSpawn) + (prompt === undefined ? chatCodePrompt(code) : '')];
   for (const d of linked) args.push('--add-dir', d);
@@ -208,6 +208,7 @@ function buildArgs({ id, resume, mode, kitInstalled, extra = [], model = '', eff
       allow: [...(Array.isArray(permissions.allow) ? permissions.allow : []), ...rules.permissions.allow] } });
   }
   if (settings) args.push('--settings', settings);
+  if (mcpConfig) args.push('--mcp-config', mcpConfig);
   args.push(resume ? '--resume' : '--session-id', id);
   if (mode && mode !== 'default' && MODES.includes(mode)) args.push('--permission-mode', mode);
   return args;
@@ -281,7 +282,7 @@ class Session extends EventEmitter {
       this.env.CODEOME_HPC_HOST = host;
       this.env.CODEOME_HPC_SOCKET = ssh.CONTROL_PATH;
     }
-    this.seq = 0; this.waiting = new Map(); this.stderr = ''; this.stream = {};
+    this.seq = 0; this.waiting = new Map(); this.local = new Map(); this.stderr = ''; this.stream = {};
     this.meter = new Meter(meter);
   }
 
@@ -303,6 +304,7 @@ class Session extends EventEmitter {
     this.proc.stdin.on('error', () => {});
     this.proc.on('error', (e) => { this.stderr += String(e.message || e); });
     this.proc.on('close', (code, signal) => {
+      for (const q of [...this.local.values()]) q.done(null);
       for (const w of this.waiting.values()) w({ error: 'The session ended.' });
       this.waiting.clear();
       this.emit('exit', { code, signal, stderr: this.stderr.trim() });
@@ -346,7 +348,30 @@ class Session extends EventEmitter {
 
   write(o) { if (this.proc && this.proc.stdin.writable) this.proc.stdin.write(JSON.stringify(o) + '\n'); }
   user(text) { this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null }); }
-  respond(requestId, response) { this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }); }
+  // A question of Codeome's own for the user (the agent browser's approvals), shown in the chat as the same card as
+  // Claude's AskUserQuestion, so it works on the phone too. Resolves with the label of the option chosen, or null when
+  // the user declines, it times out or the session ends. Nothing is sent to Claude.
+  askLocal({ question, header = '', options = [], timeoutMs = 10 * 60 * 1000 }) {
+    const rid = 'codeome-q-' + (++this.seq) + '-' + Math.random().toString(36).slice(2, 8);
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = (v) => { clearTimeout(timer); this.local.delete(rid); resolve(v); };
+      this.local.set(rid, { question, done });
+      timer = setTimeout(() => { this.emit('message', { type: 'control_cancel_request', request_id: rid }); done(null); }, timeoutMs);
+      if (timer.unref) timer.unref();
+      this.emit('message', { type: 'control_request', request_id: rid, request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion',
+        input: { questions: [{ question, header, multiSelect: false, options }] } } });
+    });
+  }
+  // Takes back every open question of askLocal (the cards are cancelled, the waiting calls get null).
+  cancelLocal() {
+    for (const [rid, q] of [...this.local]) { this.emit('message', { type: 'control_cancel_request', request_id: rid }); q.done(null); }
+  }
+  respond(requestId, response) {
+    const q = this.local.get(requestId);
+    if (q) { const a = response && response.behavior === 'allow' && response.updatedInput && response.updatedInput.answers; return q.done((a && a[q.question]) || null); }
+    this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+  }
 
   // A control request of ours (interrupt, set_permission_mode); resolves with the reply.
   control(request, timeoutMs = 15000) {

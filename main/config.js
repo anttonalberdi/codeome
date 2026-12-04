@@ -108,6 +108,7 @@ const DEFAULTS = {
   remoteDevices: [],      // paired device metadata and token hashes; never plaintext tokens
   policyDefaults: {},     // app-wide agent policy switch values
   projectPolicy: {},      // project path → agent policy switch values
+  browserPolicy: {},      // project path → the agent browser's rules: { allow, never, allowLocal, gateEverySubmit, keywords, patterns, delay }; see browser-policy.js
   projectChat: {},        // project path → agent chat defaults
   showHidden: true,       // list dotfiles (.gitignore, .readthedocs.yaml…) in the file views
   activeProject: null,

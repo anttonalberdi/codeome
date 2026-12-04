@@ -915,7 +915,7 @@
       const it = chat.tools[b.tool_use_id];
       if (!it) continue;
       const text = textOf(b.content);
-      if (it.t === 'tool') { it.done = true; it.error = !!b.is_error; it.result = text.slice(0, 8000); }
+      if (it.t === 'tool') { it.done = true; it.error = !!b.is_error; it.result = text.slice(0, 8000); if (!b.is_error && /^mcp__[\w-]+__run_start$/.test(it.name || '')) runCard(chat, b.tool_use_id, text); }
       else if (it.t === 'job') {
         if (/job NOT started \(usage limit\)|Codeome: Claude account/.test(text)) { it.status = 'held'; it.result = text.slice(0, 2000); }
         else if (/Command running in background/.test(text)) it.background = true;
@@ -926,6 +926,30 @@
       } else continue;
       update(chat, it);
     }
+  }
+
+  // An agent browser run (run_start of the browser MCP) shows as a task card: the app writes the same progress.json that
+  // `codeome-agent watch --task` does. The key is read from the answer, as the agent may not have chosen one.
+  function runCard(chat, id, text) {
+    let r; try { r = JSON.parse(text); } catch { return; }
+    const key = r && r.key;
+    if (typeof key !== 'string' || !/^[A-Za-z0-9][\w.-]{0,63}$/.test(key) || key.includes('..')) return;
+    const existing = chat.items.find((x) => x.t === 'progress' && x.key === key);
+    if (existing) {
+      // A resumed run revives its old card.
+      if (existing.status !== 'running') { existing.status = 'running'; existing.startedAt = Date.now(); delete existing.endedAt; delete existing.progress; }
+      existing.run = true; existing.detached = true; update(chat, existing); save(chat);
+      return;
+    }
+    push(chat, { t: 'progress', id: id + ':run', key, label: String(r.title || key).slice(0, 120), detached: true, run: true, status: 'running', startedAt: Date.now() });
+    App.views.agents.refreshSoon();
+  }
+
+  async function runLog(chat, it) {
+    let r; try { r = await codeome.tasks.read(chat.project, it.key); } catch { r = {}; }
+    const part = (title, body) => body ? title + '\n' + body.trimEnd() + '\n\n' : '';
+    const body = part('Brief', r.brief) + part('Action log', r.log) + part('Result', r.result);
+    await App.modal({ title: 'Browser run · ' + it.label, body: h('pre.sp-code', body || 'Nothing logged yet.'), ok: 'Close', cancel: null });
   }
 
   // A specialist that ends after the turn is over (or while the user is elsewhere) leaves
@@ -1400,9 +1424,10 @@
         const nowMs = Date.now();
         const progress = Progress.progressView(it.progress, nowMs, { status: it.status });
         el = h('div.jobcard.taskcard.' + it.status,
-          h('div.jc-top', h('span.pill.ok', 'Command'), h('span.jc-title', it.label), h('span.grow'),
+          h('div.jc-top', h('span.pill.ok', it.run ? 'Browser' : 'Command'), h('span.jc-title', it.label), h('span.grow'),
             h('span.state.' + it.status, live ? h('span.spinner') : null, ' ', STATUS[it.status] || it.status), h('span.jc-time', elapsed(it))),
-          progress ? jobProgress(chat, it, progress, nowMs) : h('div.jc-act', 'waiting for first output…'));
+          progress ? jobProgress(chat, it, progress, nowMs) : h('div.jc-act', 'waiting for first output…'),
+          it.run ? h('button.btn.small.jc-action', { onclick: (e) => { e.stopPropagation(); runLog(chat, it); } }, 'Log') : null);
         break;
       }
       case 'perm': el = permCard(chat, it); break;

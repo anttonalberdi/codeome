@@ -856,6 +856,7 @@ kbd { font-family: var(--ui); font-size: 11px; border: 1px solid var(--line-stro
 .ask-q { display: flex; flex-direction: column; gap: 5px; align-items: flex-start; }
 .ask-q + .ask-q { border-top: 1px solid var(--line); padding-top: 8px; }
 .ask-h { font-weight: 600; }
+.ask-q .ask-h { white-space: pre-wrap; }
 .ask-done { font-size: 12px; color: var(--muted); }
 .ask-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 5px; width: 100%; }
 .ask-opts input, .ask-opts .ask-other { grid-column: 1 / -1; }

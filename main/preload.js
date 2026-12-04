@@ -139,7 +139,7 @@ contextBridge.exposeInMainWorld('codeome', {
     pause: (project, id) => ipcRenderer.invoke('jobs:pause', { project, id }),
     resume: (project, id) => ipcRenderer.invoke('jobs:resume', { project, id })
   },
-  tasks: { progress: (project, keys) => ipcRenderer.invoke('tasks:progress', { project, keys }) },
+  tasks: { progress: (project, keys) => ipcRenderer.invoke('tasks:progress', { project, keys }), read: (project, key) => ipcRenderer.invoke('tasks:read', { project, key }) },
   editor: { groups: (payload) => ipcRenderer.invoke('editor:groups', payload) },
   chat: {
     start: invoke('chat:start'), presence: invoke('chat:presence'), personas: invoke('chat:personas'), stop: invoke('chat:stop'), move: invoke('chat:move'),
@@ -193,6 +193,21 @@ contextBridge.exposeInMainWorld('codeome', {
     dark: (id, on) => ipcRenderer.send('gdoc:dark', { id, on }),
     close: (id) => ipcRenderer.send('gdoc:close', { id }),
     onState: on('gdoc:state')
+  },
+  browser: {
+    open: (id, project) => ipcRenderer.invoke('browser:open', { id, project }),
+    navigate: (id, url) => ipcRenderer.invoke('browser:navigate', { id, url }),
+    history: (id, action) => ipcRenderer.send('browser:history', { id, action }),
+    newPage: (id, url) => ipcRenderer.invoke('browser:newPage', { id, url }),
+    switchPage: (id, pageId) => ipcRenderer.send('browser:switchPage', { id, pageId }),
+    closePage: (id, pageId) => ipcRenderer.send('browser:closePage', { id, pageId }),
+    place: (id, bounds) => ipcRenderer.send('browser:place', { id, bounds }),
+    close: (id) => ipcRenderer.send('browser:close', { id }),
+    policy: (project) => ipcRenderer.invoke('browser:policy', { project }),
+    setPolicy: (project, patch) => ipcRenderer.invoke('browser:policySet', { project, patch }),
+    pause: (project, paused) => ipcRenderer.invoke('browser:pause', { project, paused }),
+    agentState: (project) => ipcRenderer.invoke('browser:agentState', { project }),
+    onState: on('browser:state'), onDownload: on('browser:download'), onEnsure: on('browser:ensure'), onAgent: on('browser:agent'), onPolicy: on('browser:policy')
   },
   env: { detect: invoke('env:detect') },
   tools: { updates: invoke('tools:updates') },

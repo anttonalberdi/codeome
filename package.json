@@ -13,6 +13,7 @@
     "postinstall": "electron-builder install-app-deps",
     "dist": "electron-builder --mac && electron-builder install-app-deps",
     "test": "node --test test/*.test.js",
+    "test:browser-e2e": "env -u ELECTRON_RUN_AS_NODE electron test/browser-e2e.js",
     "smoke": "node test/smoke-win.js",
     "dist:win": "electron-builder --win --x64 --publish never",
     "dist:linux": "electron-builder --linux --x64 --publish never"
@@ -82,6 +83,7 @@
     ],
     "asarUnpack": [
       "node_modules/node-pty/**",
+      "main/browser-mcp.js",
       "**/node_modules/node-pty/**",
       "kit/**"
     ]
