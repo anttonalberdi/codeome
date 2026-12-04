@@ -6,6 +6,7 @@ Agent chat → **Install…** (in the banner, or the ⋯ menu) writes into the p
 |---|---|
 | `.claude/agents/<role>.md` | the roles; Claude uses them as subagents, Codex reads the same files |
 | `.claude/skills/{orchestrate,delegate,cross-review}/` | the slash commands |
+| `.claude/skills/fill-form-from-csv/` | `/fill-form-from-csv`: enter CSV rows into a web form in the [Browser](/guide/browser) tab (with the web stack group) |
 | `.claude/skills/release/` | registry playbooks, one file each (with the release & docs group) |
 | `.claude/skills/orchestrate/routing.md` | role → default engine; edit it to change routing for this project |
 | `.claude/settings.json` | hooks that record Claude subagent jobs and refuse hand-detached Codex runs (kit 0.9.1), and permission to run the job runner (merged into your existing settings) |
