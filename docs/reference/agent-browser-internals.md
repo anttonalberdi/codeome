@@ -44,6 +44,20 @@ Every call goes through `call()` in the broker, in this order. The first failure
 
 All of it runs in the Electron main process, so it holds in every chat permission mode. Nothing depends on Claude's permission prompts.
 
+## Frames, sessions and refs
+
+`browser-cdp.js` keeps one page session and, for each out-of-process frame, a frame session. `attach()` calls `Target.setAutoAttach` with `flatten: true` on the page; `onAttached` records each `iframe` target (`targets`, keyed by session id), enables `Page`, `DOM`, `Accessibility` and `Runtime` on it and asks it to auto-attach its own children. `onDetached` drops the session and every ref, mask and fill mark that belonged to it. Frames in the page's own process come from the pierced DOM and `Page.getFrameTree`. Both kinds are walked by `snapshot()` and tagged `f1`, `f2` in order of first sight (`tagOf`).
+
+Nodes are keyed `sid:backendNodeId` (`nodeKey`), and each key gets one ref from a single counter, so refs are unique across frames and stable across snapshots. A ref stores its `sid`; `resolveRef` refuses one whose session has gone (`frame has reloaded or closed`), and a navigation attaches a new session with new refs. Commands for a ref go to its session through `sendTo(sid, ...)`. `getBounds` adds the frame offset (`frameOffset`) to the box model to give page coordinates. A cross-origin frame is still a navigation of the page: the net guard checks its host like any other.
+
+`hitTest(x, y)` backs `click_at` and `inspectAt`: `DOM.getNodeForLocation` in the page, and while the node is an `IFRAME` or `FRAME` with a frame session, again in that session with the point moved by the iframe's box. A frame without a session, or any failure, returns null, which the gate treats as unknown and asks.
+
+Derived labels (alt, title, aria-label, value, image or link file name, `ICON_SYNONYMS`, row text) are built in `snapshot()` for unnamed interactive elements and the gate sees the same label from `INSPECT_FN` (`label`, `row`, `code`), so keywords such as "delete" match an icon-only link.
+
+**Native dialogs.** `Page.javascriptDialogOpening` and `Closed` fill the `dialogs` map. A page with a dialog open answers no DOM, Runtime or Input command, so the broker checks `session.dialog()` before any `page` tool except those in `DIALOG_OK` and returns `Nothing was done: ...`; acting calls race the page against the dialog (`raced`) and return the dialog instead of hanging; `read_page` prints it at the top. `handle_dialog` answers through `Page.handleJavaScriptDialog`.
+
+**Gate extensions** (`gateDecision`): `click_at` is gated like `click` on the element hit-tested at the point (`inspectAt`); `handle_dialog` with `dismiss` never asks, `accept` asks for a confirm, a `beforeunload`, or a message that matches the keywords; `INSPECT_FN` also reports `formHandler` (a form with `onsubmit` or a submit listener), `posts` (an `onclick` or `javascript:` address calling `submit()`, `requestSubmit()` or `__doPostBack()`) and image inputs, each treated as a submit. Screenshots hide `iframe`/`frame` elements the page cannot vouch for (see Sensitive fields).
+
 ## Add a tool
 
 1. **Entry in `tools`** (`main/browser-broker.js`):

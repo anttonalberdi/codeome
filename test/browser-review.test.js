@@ -74,6 +74,38 @@ test('an approved action aborts when the page or the element changed while the c
   assert.ok((await r.call('click', { ref: 'e1' })).ok);
 });
 
+test('a custom-dropdown click that waited for approval is re-checked: option changed, replaced or gone means no click', async () => {
+  // the session's selectOption makes its clicks through the check it is given, as customSelect does
+  const make = (change) => {
+    const calls = [], cards = [], state = { info: { submit: true, text: 'Denmark' }, id: 51, gone: false };
+    const sess = {
+      resolveRef: (ref) => { if (state.gone) throw new Error('Unknown ref ' + ref); return { ref, backendNodeId: ref === 'e5' ? state.id : 40, role: ref === 'e5' ? 'option' : 'combobox', name: ref === 'e5' ? 'Denmark' : 'Country' }; },
+      inspect: async (ref) => { if (state.gone) throw new Error('gone'); return state.info; }, inspectChange: async () => ({ changeRisk: false }),
+      selectOption: async (r, v, o) => { await o.check('e5'); calls.push(['option-click']); return { label: 'Denmark' }; }
+    };
+    const host = { url: async () => 'https://a.test/', page: async () => ({ url: 'https://a.test/', pageId: 'p1', title: 'T' }), session: async () => sess, normalize: (u) => u };
+    const policy = createPolicy({ settings: () => ({ delay: 0, allow: ['a.test'] }), ask: async (_c, req) => { cards.push(req); change(state); return 'Approve'; } });
+    const broker = createBroker({ host, policy });
+    const token = broker.register('chat1', PROJECT);
+    return { calls, cards, call: () => broker.call({ token, project: PROJECT, tool: 'select_option', args: { ref: 'e3', value: 'Denmark' } }) };
+  };
+  let r = make((s) => { s.info = { submit: true, text: 'Delete everything' }; });
+  let out = await r.call();
+  assert.strictEqual(out.ok, false);
+  assert.match(out.error, /changed while this click was waiting/);
+  assert.strictEqual(r.cards.length, 1);
+  assert.strictEqual(r.calls.length, 0);
+  r = make((s) => { s.id = 99; });
+  assert.match((await r.call()).error, /changed while this click was waiting/);
+  assert.strictEqual(r.calls.length, 0);
+  r = make((s) => { s.gone = true; });
+  assert.match((await r.call()).error, /no longer on the page/);
+  assert.strictEqual(r.calls.length, 0);
+  r = make(() => {});
+  assert.strictEqual((await r.call()).ok, true);
+  assert.strictEqual(r.calls.length, 1);
+});
+
 test('a token revoked while the card is open cannot execute after approval', async () => {
   const r = rig({ info: { submit: true }, answers: [() => { r.broker.revoke('chat1'); return 'Approve'; }] });
   const out = await r.call('click', { ref: 'e1' });

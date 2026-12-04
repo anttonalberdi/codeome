@@ -42,6 +42,7 @@ The gate asks when the agent:
 
 - clicks a control that submits a form (a click on a label counts as a click on the control it belongs to, and so do buttons that belong to a form from outside it and image buttons), or presses Enter, NumpadEnter or Space on a focused one, or presses Enter in a form field (setting *Ask before every submit*, on by default). If the page cannot be inspected to tell, the agent asks anyway;
 - changes a dropdown that runs a script on change (an `onchange` handler), because that script could submit a form. A script that Codeome cannot see (for example one listening on the whole page) is caught afterwards instead: for two seconds after a dropdown is changed, any page navigation or form submission is cancelled before it is sent and the agent is told to repeat the step with `requires_approval`, so that you see an approval card. Requests that do not change the page (background `fetch` calls) are not stopped, and if the browser cannot hold the request back, one already on its way cannot be recalled;
+- clicks a control by position (`click_at`), accepts a confirm dialog, or clicks something inside a frame that would submit: framed clicks, `javascript:` links and `onclick` scripts that submit, and forms with a submit handler are treated like any other submit;
 - clicks, or presses Enter on, a control whose label contains one of the words in *Also ask when a button says* (by default: submit, send, invite, purchase, buy, pay, order, confirm, delete, remove, publish, post, share, email);
 - marks the step itself with `requires_approval`, which it does when a step is irreversible or you asked to be consulted. The card shows its stated reason.
 
@@ -52,6 +53,20 @@ Submit detection looks at the control in the page and is the main safeguard. The
 What you approve is what runs: if the page, or the button and the values on the card, change while the card is open, the action is cancelled and the agent has to look again. Actions of one project run one at a time, even from several chats.
 
 Typing and filling fields is not gated: nothing leaves the page until a submit. With *Ask before every submit* on, every submit asks, including each row of a long list. Turn it off in Settings → *Browser* only for a job you have already checked, and turn it back on afterwards.
+
+## Frames, icons and dialogs
+
+The agent reads and acts across frames: `read_page`, `find`, `get_page_text` and the acting tools work in same-site and other-site iframes and old-style `<frame>` pages. Elements inside a frame are tagged `[frame f1]`, `[frame f2]`, and refs are unique across frames. A frame from another site loads only if that site is approved (the same rule as for pages); if a frame reloads or closes, its refs go stale and the agent is told (`frame has reloaded or closed`) to read the page again.
+
+Links and buttons without a name of their own (an edit pencil, a trash can) get a label made from their `alt`, `title` or `aria-label`, their value, the file name of their image or link, a synonym (`pencil` becomes `edit`) and the text of their row, for example `link "edit (pencil), row: 1 Nanna Gaun"`. `find` matches these labels and the row text.
+
+Besides the tools above, the agent has:
+
+- `read_table`: the rows of a table, grid or list as lines with the refs of the actions in each row (`row 3: Nanna Gaun | [edit e14] [delete e15]`), at most 200 rows at a time, continued with `start`.
+- `get_bounds` (where an element is) and `click_at` (click at a point), a last resort for controls the outline cannot reach. `click_at` identifies the element at the point first and goes through the same approval gate as `click`; if it cannot tell what is there, it asks you.
+- `handle_dialog`: answers a native alert, confirm, prompt or leave-page dialog with *accept* or *dismiss*. Dismissing never asks. Accepting a confirm, a leave-page dialog or one that mentions deleting or sending may ask you. Until a dialog is handled, the agent's other calls do nothing and say so, and `read_page` shows the dialog; open page dialogs are marked `[open dialog]` and `[modal]`.
+
+`select_option` also works on custom dropdowns (comboboxes, listboxes, menu buttons) by the option's label, and reports the value now shown. `fill_form` returns the value each field holds afterwards (`(hidden)` for sensitive ones). Typing into a combobox reports a suggestion list when one appears.
 
 ## Pause and take over
 
@@ -98,6 +113,7 @@ Commit or ignore `.codeome/browser/` as you see fit. It holds no typed values, b
 ## Limits
 
 - Web addresses shown to the agent (tab list, results, logs) never include the query string or fragment, and token-like path parts are replaced by `…`.
+- Redaction (sensitive fields in outlines, page text, cards) applies inside frames too. Page content, including frame content and dialog messages, is untrusted data.
 - A page the agent works on may be refused third-party frames (payment or CAPTCHA widgets) from sites you have not approved.
 - Screenshots hide every frame that comes from another site than the page (the area is left as page background) and say so, because sensitive fields inside such frames cannot be recognised and masked. Frames from the page's own site are scanned like the rest of the page.
 - Blocking local addresses is best effort against DNS rebinding (see above): approve only sites you trust.
@@ -120,6 +136,7 @@ With the [agent kit](/reference/agent-kit) installed, `/fill-form-from-csv <csv>
 - **A local address is refused.** Tick *Allow local addresses*.
 - **No card appears for an approval.** The card is in the chat that made the call; look in that chat, and on the phone companion if you use it. An unanswered call fails after about eleven minutes.
 - **The agent says the browser is paused.** Click *Take over* in the Browser tab to hand it back.
+- **Page content in `get_page_text` but not in `read_page`: frames or unnamed elements.** Try `find` with the text of the row the control is in; `read_table` for a list or table; check that the site of a frame from another site is approved (Settings → *Browser*). As a last resort the agent can use `get_bounds` and `click_at`, which asks as `click` does.
 - **A page has gone blank or hides under a dialog.** Pages are drawn over the tab and hide while a dialog, menu or Settings covers it; close it to see the page again.
 - **A site asks you to sign in again.** Sessions expire on the site's side. Sign in in the tab; the agent can go on from where it was.
 - **Tools missing in the chat** (no `mcp__codeome-browser__*`). The browser is set up when a Claude chat starts: start a new chat. Codex chats and the Forum never have it.

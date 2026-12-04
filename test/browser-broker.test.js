@@ -16,6 +16,12 @@ function fakeSession() {
     resolveRef: (ref) => { if (!/^e\d$/.test(ref)) throw new Error('Unknown ref ' + ref); return { ref, role: ref === 'e3' ? 'combobox' : ref === 'e1' ? 'button' : 'textbox', name: 'n' + ref }; },
     click: async (ref) => { calls.push(['click', ref]); sessResolve(ref); return { ok: true }; }, type: rec('type'), pressKey: rec('pressKey'), scroll: rec('scroll'),
     selectOption: async (...a) => { calls.push(['selectOption', ...a]); return { ok: true, value: 'dk', label: 'Denmark' }; },
+    clickAt: async (x, y) => { calls.push(['clickAt', x, y]); return { ok: true }; },
+    inspectAt: async (x, y) => { calls.push(['inspectAt', x, y]); return { tag: 'BUTTON', text: 'Go', submit: false, hit: ':7' }; },
+    getBounds: async (ref) => { calls.push(['getBounds', ref]); return { x: 1, y: 2, width: 30, height: 10, cx: 16, cy: 7, frame: 'f1', visible: true }; },
+    readTable: async (o) => { calls.push(['readTable', o]); return 'table in the main frame: 1 row\nrow 1: a | b'; },
+    readField: async (ref) => 'val-' + ref,
+    handleDialog: async (accept, text) => { calls.push(['handleDialog', accept, text]); return { type: 'confirm', message: 'Sure?' }; },
     waitFor: async (o) => { calls.push(['waitFor', o]); return { found: true, waitedMs: 5 }; },
     screenshot: async () => ({ mimeType: 'image/png', data: 'AAAA' }),
     consoleLog: () => [{ level: 'error', text: 'boom' }],
@@ -89,10 +95,10 @@ test('tools dispatch to the session', async () => {
   await call('tab_open', { url: 'https://b.test' });
   await call('navigate', { url: 'https://c.test', tab: 'p2' });
   await call('tab_close', { tab: 'p2' });
-  const plain = (c) => c.map((x) => (x && typeof x === 'object' && 'shouldStop' in x ? (({ shouldStop, ...o }) => ({ ...o, stop: typeof shouldStop }))(x) : x));
+  const plain = (c) => c.map((x) => (x && typeof x === 'object' && 'shouldStop' in x ? (({ shouldStop, check, ...o }) => ({ ...o, stop: typeof shouldStop, check: typeof check }))(x) : x));
   assert.deepStrictEqual(sess.calls.map(plain), [
-    ['click', 'e1'], ['type', 'e2', 'Ann', { clear: true, secret: false, stop: 'function' }], ['pressKey', 'Enter'], ['selectOption', 'e3', 'dk', { allowSubmit: false, stop: 'function' }], ['scroll', { ref: undefined, direction: 'down', amount: undefined }],
-    ['waitFor', { selector: undefined, text: 'Done', timeout: 30000 }], ['type', 'e2', 'Bo', { clear: true, secret: false, stop: 'function' }], ['selectOption', 'e3', 'dk', { allowSubmit: false, wait: false, stop: 'function' }]]);
+    ['click', 'e1'], ['type', 'e2', 'Ann', { clear: true, secret: false, stop: 'function', check: 'undefined' }], ['pressKey', 'Enter'], ['selectOption', 'e3', 'dk', { allowSubmit: false, stop: 'function', check: 'function' }], ['scroll', { ref: undefined, direction: 'down', amount: undefined }],
+    ['waitFor', { selector: undefined, text: 'Done', timeout: 30000 }], ['type', 'e2', 'Bo', { clear: true, secret: false, stop: 'function', check: 'undefined' }], ['selectOption', 'e3', 'dk', { allowSubmit: false, wait: false, stop: 'function', check: 'function' }]]);
   assert.deepStrictEqual(hostCalls, [['open', 'https://b.test'], ['navigate', 'https://c.test', 'p2'], ['close', 'p2']]);
 });
 
@@ -107,7 +113,7 @@ test('every tool goes through every policy hook, in order', async () => {
   for (const name of Object.keys(tools)) {
     if (name.startsWith('run_')) continue; // need a Runs store and their own arguments: see browser-runs.test.js
     const { call, hooks } = setup();
-    const args = { url: 'https://x.test', ref: 'e2', text: 't', key: 'Enter', value: 'v', query: 'q', fields: [{ ref: 'e2', value: 'v' }], selector: 'a' };
+    const args = { url: 'https://x.test', ref: 'e2', text: 't', key: 'Enter', value: 'v', query: 'q', fields: [{ ref: 'e2', value: 'v' }], selector: 'a', x: 5, y: 6, action: 'dismiss' };
     const r = await call(name, args);
     assert.ok(r.ok, name + ': ' + r.error);
     // The rules run in this order (begin/end bracket the call, and a pause is checked again after the gate).

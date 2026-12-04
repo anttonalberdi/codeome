@@ -153,16 +153,22 @@ const isActivationKey = (key) => { const k = String(key == null ? '' : key); ret
 
 function gateDecision(tool, args, target, settings) {
   const a = args || {};
+  // Dismissing a native dialog never asks: it cancels whatever the page was about to do.
+  if (tool === 'handle_dialog' && a.action !== 'accept') return { needs: false };
   if (a.requires_approval === true) return { needs: true, why: a.reason ? `the agent marked this step: ${String(a.reason).slice(0, 300)}` : 'the agent marked this step as needing approval' };
   const picks = tool === 'select_option' || tool === 'fill_form';
-  const acting = tool === 'click' || (tool === 'press_key' && isActivationKey(a.key)) || picks;
+  const acting = tool === 'click' || tool === 'click_at' || tool === 'handle_dialog' || (tool === 'press_key' && isActivationKey(a.key)) || picks;
   if (!acting) return { needs: false };
   const info = (target && target.info) || {}, el = (target && target.element) || {};
   // The page could not be asked what this would activate: fail closed.
   if (info.unknown) return { needs: true, why: 'the page could not be checked to see what this would do' };
   if (picks) return info.changeRisk && settings.gateEverySubmit ? { needs: true, why: 'changing a dropdown here runs a script that could submit a form' } : { needs: false };
-  if (info.submit && settings.gateEverySubmit) return { needs: true, why: 'it would submit a form' };
-  const words = [el.name, info.text, info.name].filter(Boolean).join(' ').toLowerCase();
+  // Accepting a native dialog confirms what the page asked ("Delete this author?"), or leaves the page (beforeunload).
+  if (tool === 'handle_dialog' && info.dialog === 'beforeunload') return { needs: true, why: 'accepting would leave the page and drop what is on it' };
+  if (info.submit && settings.gateEverySubmit) return { needs: true, why: info.formHandler ? 'it is inside a form whose submit handler could send it' : info.posts ? 'its script submits a form' : 'it would submit a form' };
+  // What the control says, what it is called (alt, title, its image), its row when it has no name of its own (click_at), and
+  // the script of a javascript: link or onclick, which can be named "deleteRow(3)" on an icon-only link.
+  const words = [el.name, info.text, info.name, info.label, info.code, el.name || info.text ? '' : info.row, info.dialog === 'confirm' ? 'confirm' : ''].filter(Boolean).join(' ').toLowerCase();
   if (words) {
     for (const k of settings.keywords) {
       const re = new RegExp('(^|[^a-z0-9])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -178,9 +184,11 @@ const clipText = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ')
 
 function gateQuestion(tool, args, target, why, host) {
   const el = target.element || {}, info = target.info || {};
-  const name = el.name || info.text || '';
-  const lines = [`Approve this browser action?`, `Action: ${tool}${args && args.key ? ' ' + args.key : ''}`];
-  if (el.ref || name) lines.push(`Target: ${el.role || info.role || 'element'}${name ? ` "${clipText(name, 100)}"` : ''}`);
+  const name = el.name || info.text || info.label || '';
+  const lines = [`Approve this browser action?`, `Action: ${tool}${args && args.key ? ' ' + args.key : ''}${tool === 'handle_dialog' ? ' (' + (args.action || '') + ')' : ''}`];
+  if (tool === 'click_at') lines.push(`At: (${Number(args.x)}, ${Number(args.y)}) in the page`);
+  if (tool === 'handle_dialog') lines.push(`Dialog: ${info.dialog || 'native'} "${clipText(info.text, 200)}"`);
+  else if (el.ref || name || info.label) lines.push(`Target: ${el.role || info.role || 'element'}${name ? ` "${clipText(name, 100)}"` : ''}`);
   lines.push(`Page: ${host || 'unknown'}${target.title ? ' — ' + clipText(target.title, 100) : ''}`, `Why asked: ${why}`);
   const fields = info.form && info.form.fields;
   if (fields && fields.length) {

@@ -26,9 +26,16 @@ const server = http.createServer((req, res) => {
     req.on('end', () => { submissions.push(Object.fromEntries(new URLSearchParams(body))); res.setHeader('content-type', 'text/html'); res.end('<title>Thanks</title><p>Received.</p>'); });
     return;
   }
+  if (req.url.startsWith('/fx/img/')) { res.setHeader('content-type', 'image/gif'); return res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')); }
+  { const body = req.url.startsWith('/fx/') ? fxPage(req.url.split('?')[0], server.address().port) : null; if (body) { res.setHeader('content-type', 'text/html'); return res.end(body); } }
   if (req.url.startsWith('/popup')) { res.setHeader('content-type', 'text/html'); return res.end('<!doctype html><title>Popup page</title><a href="https://popup.invalid/x?tk=1" target="_blank">Open window</a>'); }
   if (req.url.startsWith('/redframe')) { res.setHeader('content-type', 'text/html'); return res.end('<!doctype html><body style="margin:0;background:#f00">frame</body>'); }
   if (req.url.startsWith('/frames')) { res.setHeader('content-type', 'text/html'); return res.end(`<!doctype html><title>Frames</title><body style="margin:0;background:#fff"><iframe src="http://alias.test:${server.address().port}/redframe" style="position:absolute;left:0;top:0;width:200px;height:200px;border:0"></iframe></body>`); }
+  if (req.url.startsWith('/dlgselect')) { // the change handler alerts, then posts a form after the alert was dismissed
+    res.setHeader('content-type', 'text/html');
+    return res.end(`<!doctype html><title>Dialog select</title><body><form id="f" method="post" action="/submit"><input name="name" value="dlg"><label>Country <select id="c" name="country"><option value="">Choose</option><option value="dk">Denmark</option></select></label></form>
+      <script>document.addEventListener('change', function () { alert('changed'); setTimeout(function () { document.getElementById('f').submit(); }, 150); });</script></body>`);
+  }
   if (req.url.startsWith('/delegated')) {
     res.setHeader('content-type', 'text/html');
     return res.end(`<!doctype html><title>Delegated</title><body><form method="post" action="/submit"><input name="name" value="d"><label>Country <select name="country"><option value="">Choose</option><option value="dk">Denmark</option></select></label></form>
@@ -46,6 +53,42 @@ const server = http.createServer((req, res) => {
       <button type="submit">Go</button>
     </form></body>`);
 });
+
+
+// Frame fixtures: an author list (icon-only edit/delete links, an image submit, "Add Another Author", a modal edit form).
+// Every action writes to document.title and to a visible #status line, so get_page_text shows what ran, also in cross-origin frames.
+const FX_NAMES = ['Nanna Gaun', 'Ole Hansen', 'Maria Lopez', 'Jan Kowalski'];
+const fxAuthorList = () => `<!doctype html><title>Authors</title><body style="margin:0">
+<h2>Author list</h2>
+<table border=1>${FX_NAMES.map((n, i) => `<tr><td>${i + 1}</td><td>${n}</td><td>author</td>
+<td><a href="javascript:void(0)" onclick="openEdit(${i})"><img src="/fx/img/pencil.gif" width=16 height=16></a></td>
+<td><a href="javascript:void(0)" onclick="st('deleted${i}')"><img src="/fx/img/trash.gif" width=16 height=16></a></td></tr>`).join('')}</table>
+<a href="javascript:void(0)" onclick="st('added')">Add Another Author</a>
+<p id="status">status: idle</p>
+<div id="dlg" role="dialog" aria-label="Edit author" style="display:none;position:absolute;left:20px;top:250px;background:#eee;border:1px solid #000;padding:10px">
+ <form id="f" onsubmit="st('saved:'+document.getElementById('email').value+'/'+document.getElementById('country').value);document.getElementById('dlg').style.display='none';return false">
+ <label>Email <input type="text" id="email"></label>
+ <label>Country <select id="country"><option value="">Choose</option><option value="dk">Denmark</option><option value="es">Spain</option></select></label>
+ <label>Passphrase <input type="password" id="pw"></label>
+ <input type="submit" id="save" value="Save"></form>
+</div>
+<script>function st(v){document.title=v;document.getElementById('status').textContent='status: '+v}
+function openEdit(i){document.getElementById('dlg').style.display='block';document.getElementById('email').value='';document.getElementById('country').value='';document.title='edit'+i}</script></body>`;
+const fxPage = (u, port) => {
+  const x = `http://alias.test:${port}/fx/author-list`;
+  const top = (src) => `<!doctype html><title>Top</title><body style="margin:0"><h1>Manuscript</h1><div style="height:60px"></div><iframe src="${src}" style="margin-left:50px;width:800px;height:560px;border:0"></iframe>`;
+  const inner = (src) => `<!doctype html><body style="margin:0"><p>Inner page text</p><iframe src="${src}" style="width:700px;height:500px;border:0"></iframe>`;
+  switch (u) {
+    case '/fx/author-list': return fxAuthorList();
+    case '/fx/inner': return inner('/fx/author-list');
+    case '/fx/inner-x': return inner(x);
+    case '/fx/top-same': return top('/fx/inner');
+    case '/fx/top-cross': return top('/fx/inner-x');
+    case '/fx/top-direct-cross': return top(x);
+    case '/fx/alert': return `<!doctype html><title>Alert</title><button onclick="alert('x');document.title='after-alert'">Alert me</button><button onclick="document.title='confirm:'+confirm('sure?')">Confirm me</button>`;
+    default: return null;
+  }
+};
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -241,6 +284,21 @@ async function main() {
     nextAnswer = () => null;
   }
 
+  // a select whose change handler is suspended on an alert and posts a form after it was dismissed: nothing reaches the server unapproved
+  {
+    await call('navigate', { url: base + '/dlgselect' });
+    const sel = refOf(text(await call('read_page')), 'combobox', 'Country');
+    const before = submissions.length, hitsBefore = hits.length;
+    cards.length = 0; nextAnswer = () => null;
+    const opened = await call('select_option', { ref: sel, value: 'dk' });
+    await wait(600); // longer than the hold window would be if the dialog ended it early
+    const hd = await call('handle_dialog', { action: 'accept' });
+    await wait(1500);
+    const posts = hits.slice(hitsBefore).filter((h) => /^POST /.test(h));
+    check('a select whose handler alerts, then posts after dismissal: the server sees no POST', opened.ok !== undefined && hd.ok && cards.length === 0 && submissions.length === before && posts.length === 0, JSON.stringify({ opened: JSON.stringify(opened).slice(0, 200), hd: JSON.stringify(hd).slice(0, 300), n: submissions.length - before, posts }));
+    check('...and handle_dialog reports that a submission was stopped', /requires_approval/.test(text(hd)), JSON.stringify(hd).slice(0, 300));
+  }
+
   // tabs_list strips query strings and fragments
   {
     await call('navigate', { url: base + '/?token=SECRETQUERY#frag' });
@@ -313,6 +371,117 @@ async function main() {
   check('run: ended 3/3 and done', fin.state === 'done' && fin.done === 3, JSON.stringify(fin));
   console.log('sample progress.json:\n' + fs.readFileSync(progressFile, 'utf8') + '\nsample jsonl:\n' + fs.readFileSync(path.join(PROJECT, '.codeome', 'browser', 'runs', 'e2e-run.jsonl'), 'utf8').split('\n').slice(0, 6).join('\n'));
 
+  // Frames: same-origin nested, cross-origin nested and cross-origin direct iframes with icon-only links, a modal and a gated Save; native dialogs.
+  {
+    const prevAllow = saved.allow;
+    saved.allow = [...(saved.allow || []), 'alias.test'];
+    const waitFor = async (fn, ms = 8000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { try { v = await fn(); if (v) return v; } catch {} await wait(100); } return v; };
+    const callT = (tool, args = {}) => Promise.race([call(tool, args), wait(15000).then(() => ({ ok: false, error: 'TIMEOUT 15s (' + tool + ')' }))]);
+    const tabWc = () => [...browser._panes.get(browser.find(PROJECT)).pages.values()].find((p) => p.view.webContents.getURL().includes('/fx/')).view.webContents;
+    // The hidden window ignores the first click and only hit-tests frames after a frame was drawn.
+    const prime = async () => { const d = tabWc().debugger; for (const t of ['mouseMoved', 'mousePressed', 'mouseReleased']) await d.sendCommand('Input.dispatchMouseEvent', { type: t, x: 990, y: 690, button: 'left', clickCount: 1 }); await d.sendCommand('Page.captureScreenshot', { format: 'png' }); await wait(200); };
+    const pageNow = async () => text(await callT('read_page'));
+    const statusNow = async () => { const t = text(await callT('get_page_text')); const m = /status: (\S+)/.exec(t); return m ? m[1] : null; };
+    const centre = async (ref) => { const m = /centre=\(([\d.]+), ([\d.]+)\)/.exec(text(await callT('get_bounds', { ref }))); return m ? { x: Number(m[1]), y: Number(m[2]) } : null; };
+    const rowLink = (page, kind, name) => { const m = new RegExp(`link "${kind}[^"]*row: [^"]*${name}[^"]*" \\[ref=(e\\d+)\\][^\\n]*`).exec(page); return m ? { ref: m[1], line: m[0] } : null; };
+
+    async function variant(label, url) {
+      const nav = await callT('navigate', { url });
+      let page = await waitFor(async () => { const p = await pageNow(); return rowLink(p, 'edit', 'Nanna Gaun') && /Add Another Author/.test(p) ? p : null; });
+      if (!page) { check(label + ': the framed author list is in read_page', false, nav.ok ? (await pageNow()).slice(0, 1500) : nav.error); return; }
+      await prime();
+      const edit = rowLink(page, 'edit', 'Nanna Gaun'), del = rowLink(page, 'delete', 'Nanna Gaun');
+      check(label + ': refs for framed elements carry [frame fN] tags', !!edit && !!del && /\[frame f\d+\]/.test(edit.line) && /\[frame f\d+\]/.test(page), edit && edit.line);
+      const f1 = text(await callT('find', { query: 'edit Nanna Gaun' })), f2 = text(await callT('find', { query: 'edit Ole Hansen' }));
+      const r1 = /\[ref=(e\d+)\]/.exec(f1), r2 = /\[ref=(e\d+)\]/.exec(f2);
+      check(label + ': find("edit <name>") returns that row\'s edit ref', !!r1 && !!r2 && r1[1] === edit.ref && r2[1] !== r1[1] && rowLink(page, 'edit', 'Ole Hansen').ref === r2[1], f1 + ' | ' + f2);
+      check(label + ': find("Add Another Author") returns a ref', /\[ref=e\d+\]/.test(text(await callT('find', { query: 'Add Another Author' }))));
+      const tb = text(await callT('read_table')).replace(/^<untrusted_page_content>\n/, '');
+      check(label + ': read_table lists the rows with action refs', /^table( .*)? in (frame f\d+|the main frame): 4 rows/.test(tb) && /row 1: 1 \| Nanna Gaun \| author \| \[edit e\d+\] \[delete e\d+\]/.test(tb) && /row 4: 4 \| Jan Kowalski/.test(tb), tb.split('\n').slice(0, 3).join(' / '));
+
+      // delete icon: gated by its label, nothing happens when denied
+      cards.length = 0; nextAnswer = () => 'Deny';
+      const dn = await callT('click', { ref: del.ref });
+      check(label + ': click on the framed delete icon asks and, denied, does nothing', !dn.ok && cards.length === 1 && /delete/.test(cards[0].question) && (await statusNow()) === 'idle', JSON.stringify({ dn, cards: cards.length, st: await statusNow() }));
+
+      async function openAndFill(email, country) {
+        const p = await pageNow(), e = rowLink(p, 'edit', 'Nanna Gaun');
+        cards.length = 0; nextAnswer = () => null;
+        const c = await callT('click', { ref: e.ref });
+        const after = await waitFor(async () => { const t = await pageNow(); return /dialog "Edit author"/.test(t) && /textbox "Email" \[ref=e\d+\]/.test(t) ? t : null; });
+        if (!c.ok || !after) return { ok: false, why: c.ok ? 'modal did not open' : c.error, after: after || await pageNow() };
+        const em = /textbox "Email" \[ref=(e\d+)\]/.exec(after), co = /combobox "Country" \[ref=(e\d+)\]/.exec(after), pw = /textbox "Passphrase" \[ref=(e\d+)\]/.exec(after);
+        const ff = text(await callT('fill_form', { fields: [{ ref: em[1], value: email }, { ref: co[1], value: country }, { ref: pw[1], value: 'hunter2-pass' }] }));
+        return { ok: true, after, ff, noCards: cards.length === 0 };
+      }
+
+      // 1. open the modal by ref, fill it, Save by ref: asks, nothing before approval, runs after
+      const o1 = await openAndFill('a@b.example', 'Denmark');
+      check(label + ': a click on the framed pencil opens the modal (no card), marked [open dialog]', o1.ok && o1.noCards && /dialog "Edit author" \[open dialog\]/.test(o1.after), o1.why || o1.after);
+      if (!o1.ok) return;
+      check(label + ': fill_form fills the framed text field and dropdown and reports the values back, password hidden', /"a@b\.example"/.test(o1.ff) && /"Denmark"/.test(o1.ff) && !o1.ff.includes('hunter2-pass'), o1.ff.replace(/\n/g, ' | '));
+      const afterFill = await pageNow(), pt = text(await callT('get_page_text'));
+      check(label + ': the framed password is masked in read_page and get_page_text', /\(password\)/.test(afterFill) && !afterFill.includes('hunter2-pass') && !pt.includes('hunter2-pass'), afterFill.split('\n').filter((l) => /Passphrase/.test(l)).join(' | '));
+      const save = /button "Save" \[ref=(e\d+)\]/.exec(afterFill);
+      cards.length = 0; let statusAtAsk = 'unset';
+      nextAnswer = async () => { statusAtAsk = await statusNow(); return 'Approve'; };
+      const sv = await callT('click', { ref: save[1] });
+      const saved1 = await waitFor(async () => (await statusNow()) === 'saved:a@b.example/dk');
+      check(label + ': Save by ref asks, did nothing before approval, ran after', sv.ok && cards.length === 1 && /Action: click/.test(cards[0].question) && statusAtAsk === 'idle' && !!saved1, JSON.stringify({ sv, cards: cards.length, statusAtAsk, now: await statusNow() }));
+
+      // 2. reopen, Save through click_at: denied does nothing, approved runs
+      const o2 = await openAndFill('c@d.example', 'Spain');
+      if (!o2.ok) { check(label + ': the modal reopens', false, o2.why + '\n' + o2.after); return; }
+      const sv2 = /button "Save" \[ref=(e\d+)\]/.exec(await pageNow());
+      await callT('scroll', { ref: sv2[1] });
+      const pt2 = await centre(sv2[1]);
+      cards.length = 0; nextAnswer = () => 'Deny';
+      const d2 = await callT('click_at', { x: pt2.x, y: pt2.y });
+      await wait(300);
+      check(label + ': click_at over Save asks and, denied, does nothing', !d2.ok && cards.length === 1 && /Action: click_at/.test(cards[0].question) && (await statusNow()) === 'saved:a@b.example/dk', JSON.stringify({ d2, cards: cards.length, st: await statusNow() }));
+      cards.length = 0; nextAnswer = () => 'Approve';
+      const a2 = await callT('click_at', { x: pt2.x, y: pt2.y });
+      const saved2 = await waitFor(async () => (await statusNow()) === 'saved:c@d.example/es');
+      check(label + ': click_at over Save, approved, runs', a2.ok && cards.length === 1 && !!saved2, JSON.stringify({ a2, cards: cards.length, st: await statusNow() }));
+      nextAnswer = () => null;
+    }
+    await variant('frames A same-origin nested', base + '/fx/top-same');
+    await variant('frames B cross-origin nested', base + '/fx/top-cross');
+    await variant('frames C cross-origin direct', base + '/fx/top-direct-cross');
+
+    // native dialogs: no hang, shown in read_page, handle_dialog accept/dismiss (accept of a confirm asks)
+    await callT('navigate', { url: base + '/fx/alert' });
+    const pg = await waitFor(async () => { const t = await pageNow(); return /button "Confirm me"/.test(t) ? t : null; });
+    await prime();
+    const b1 = /button "Alert me" \[ref=(e\d+)\]/.exec(pg)[1], b2 = /button "Confirm me" \[ref=(e\d+)\]/.exec(pg)[1];
+    const evalTitle = async () => (await tabWc().debugger.sendCommand('Runtime.evaluate', { expression: 'document.title', returnByValue: true })).result.value;
+    cards.length = 0; nextAnswer = () => null;
+    let t0 = Date.now();
+    const ck = await callT('click', { ref: b1 }); // the first dialog of a hidden window can take about 5 s to be reported
+    check('dialogs: click on a button that alerts returns (no hang) with a note', ck.ok && Date.now() - t0 < 12000 && /native alert dialog opened: "x"; call handle_dialog/.test(text(ck)), JSON.stringify(ck).slice(0, 300) + ' ' + (Date.now() - t0) + 'ms');
+    t0 = Date.now();
+    const rp = text(await callT('read_page'));
+    check('dialogs: read_page shows the open dialog without hanging', /native alert dialog open: "x"/.test(rp) && Date.now() - t0 < 4000, rp.slice(0, 300));
+    check('dialogs: another click while it is open returns the notice', /Nothing was done: A native alert dialog opened/.test(text(await callT('click', { ref: b2 }))));
+    const hd = await callT('handle_dialog', { action: 'accept' });
+    check('dialogs: handle_dialog accept on an alert needs no card', hd.ok && /accepted/.test(text(hd)) && cards.length === 0, JSON.stringify(hd).slice(0, 200));
+    check('dialogs: the page continues after the alert is accepted', !!(await waitFor(async () => (await evalTitle()) === 'after-alert', 5000)), await evalTitle());
+    cards.length = 0; nextAnswer = () => 'Approve'; // the button is labelled "Confirm me", so the gate asks by its keyword
+    const cc = await callT('click', { ref: b2 });
+    check('dialogs: click on a button that confirms returns a note', cc.ok && /native confirm dialog opened: "sure\?"/.test(text(cc)), JSON.stringify(cc).slice(0, 300));
+    cards.length = 0; nextAnswer = () => null;
+    const hc = await callT('handle_dialog', { action: 'dismiss' });
+    check('dialogs: dismissing a confirm never asks and the page sees false', hc.ok && cards.length === 0 && !!(await waitFor(async () => (await evalTitle()) === 'confirm:false', 5000)), JSON.stringify({ hc, cards: cards.length, title: await evalTitle() }));
+    nextAnswer = () => 'Approve';
+    const cc2 = await callT('click', { ref: b2 }); // asks again (keyword), approved
+    cards.length = 0; nextAnswer = () => 'Approve';
+    const ha = await callT('handle_dialog', { action: 'accept' });
+    check('dialogs: accepting a confirm asks first, then the page sees true', cc2.ok && ha.ok && cards.length === 1 && /Dialog: confirm "sure\?"/.test(cards[0].question) && !!(await waitFor(async () => (await evalTitle()) === 'confirm:true', 5000)), JSON.stringify({ cc2: JSON.stringify(cc2).slice(0, 300), ha, cards: cards.map((c) => c.question), title: await evalTitle() }));
+    nextAnswer = () => null; cards.length = 0;
+    saved.allow = prevAllow;
+    if (prevAllow === undefined) delete saved.allow;
+  }
+
   const strict = broker.createBroker({ host: broker.createHost({ browser, ensure: async () => {} }), policy: createPolicy({ settings: () => ({ delay: 0 }) }) });
   const t2 = strict.register('chat-strict', PROJECT);
   const local = await strict.call({ token: t2, project: PROJECT, tool: 'navigate', args: { url: base + '/' } });
@@ -339,7 +508,7 @@ async function main() {
 }
 
 const finish = (code) => { try { server.close(); } catch {} try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} app.exit(code); };
-setTimeout(() => { console.log('FAIL timed out'); finish(1); }, 120000).unref();
+setTimeout(() => { console.log('FAIL timed out'); finish(1); }, 300000).unref();
 app.whenReady().then(main).then(() => {
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

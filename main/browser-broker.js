@@ -39,6 +39,12 @@ const APPROVAL = { requires_approval: { type: 'boolean', description: 'Set true 
 const acting = (properties, required = []) => obj({ ...properties, ...APPROVAL }, required);
 const SECRET = str('Name of a project secret to enter instead of text. The value is filled in by Codeome and never shown to you.');
 
+// A native dialog (alert, confirm, prompt, beforeunload) is open: its message is the page's own text.
+const dialogNote = (d) => `A native ${d.type} dialog opened: ${JSON.stringify(String(d.message || '').slice(0, 300))}${d.type === 'prompt' ? ' (default text ' + JSON.stringify(String(d.defaultPrompt || '').slice(0, 100)) + ')' : ''}; call handle_dialog with action accept or dismiss.`;
+const withDialog = (text, r) => (r && r.dialog ? { page: true, text: text + '\n' + dialogNote(r.dialog) } : text);
+// Tools that still work while a native dialog blocks the page (they do not ask the page anything).
+const DIALOG_OK = new Set(['handle_dialog', 'read_page', 'get_console', 'get_network']);
+
 const need = (runs) => { if (!runs) throw new Error('Run tracking is not available.'); return runs; };
 
 const tools = {
@@ -55,11 +61,16 @@ const tools = {
     async handler(a, { host, project }) { const r = await host.navigate(project, a.url, a.tab); return `Navigated to ${safeUrl(r.url)}`; } },
   tab_close: { description: 'Close a page (the active one by default).', schema: obj({ tab: str('Page id from tabs_list.') }),
     async handler(a, { host, project }) { await host.close(project, a.tab); return 'Closed.'; } },
-  read_page: { description: 'Outline of the active page as text. Interactive elements carry a ref ([ref=e3]) that click, type, select_option, fill_form and scroll take. Refs stay valid across snapshots while the element exists.', page: true, schema: noArgs,
-    async handler(_a, { session }) { return { page: true, text: await (await session()).snapshot() }; } },
+  read_page: { description: 'Outline of the active page as text. Interactive elements carry a ref ([ref=e3]) that click, type, select_option, fill_form and scroll take. Refs stay valid across snapshots while the element exists. Content of frames is included and tagged [frame fN]; open dialogs and modals are marked [open dialog] / [modal], and an open native alert/confirm dialog is shown at the top; icon-only links and buttons get a label made from their image, title and row (e.g. link "edit (pencil), row: Nanna Gaun").', page: true, schema: noArgs,
+    async handler(_a, { session }) {
+      const s = await session(), d = s.dialog && s.dialog();
+      // A page with a native dialog open does not answer: say so at the top instead of waiting for it.
+      if (d) return { page: true, text: `- native ${d.type} dialog open: ${JSON.stringify(String(d.message || '').slice(0, 300))}${d.type === 'prompt' ? ' (default text ' + JSON.stringify(String(d.defaultPrompt || '').slice(0, 100)) + ')' : ''}\nThe page cannot be read until the dialog is handled: call handle_dialog with action accept or dismiss.` };
+      return { page: true, text: await s.snapshot() };
+    } },
   get_page_text: { description: 'The visible text of the active page, in document order.', page: true, schema: noArgs,
     async handler(_a, { session }) { return { page: true, text: await (await session()).pageText() }; } },
-  find: { description: 'Find elements on the active page whose role or name contains every word of the query; returns the matching outline lines with their refs.', page: true,
+  find: { description: 'Find elements on the active page whose role, name, derived label or row text contains every word of the query, frames included; returns the matching outline lines (with their [frame fN] tag) and refs.', page: true,
     schema: obj({ query: str('Words to look for, e.g. "submit button".') }, ['query']),
     async handler(a, { session }) {
       const words = String(a.query).toLowerCase().split(/\s+/).filter(Boolean);
@@ -69,43 +80,75 @@ const tools = {
     } },
   screenshot: { description: 'A screenshot of the active page.', page: true, schema: noArgs,
     async handler(_a, { session }) { return { image: await (await session()).screenshot() }; } },
-  click: { description: 'Click an element. Clicks that would submit a form or look like sending, buying or deleting need the user\'s approval first, and wait for it.', page: true, act: true, schema: acting({ ref: REF }, ['ref']),
-    async handler(a, { session, shouldStop }) { await (await session()).click(a.ref, { shouldStop }); return `Clicked ${a.ref}.`; } },
+  click: { description: 'Click an element. Clicks that would submit a form or look like sending, buying or deleting need the user\'s approval first, and wait for it. A click that opens a native alert/confirm dialog returns at once; answer it with handle_dialog.', page: true, act: true, schema: acting({ ref: REF }, ['ref']),
+    async handler(a, { session, shouldStop }) { return withDialog(`Clicked ${a.ref}.`, await (await session()).click(a.ref, { shouldStop })); } },
+  click_at: { description: 'Last resort: click at a point of the page, in page (viewport) CSS pixels (see get_bounds). The element at the point is identified first and goes through the same approval gate as click, frames included; a point that cannot be identified needs the user\'s approval.', page: true, act: true,
+    schema: acting({ x: { type: 'number', description: 'Horizontal position in CSS pixels from the left of the visible page.' }, y: { type: 'number', description: 'Vertical position in CSS pixels from the top of the visible page.' } }, ['x', 'y']),
+    async handler(a, { session, shouldStop }) { return withDialog(`Clicked at (${Number(a.x)}, ${Number(a.y)}).`, await (await session()).clickAt(a.x, a.y, { shouldStop })); } },
+  get_bounds: { description: 'Where an element is on the page: x, y, width, height and centre in page (viewport) CSS pixels, with its [frame fN] tag, for click_at. Reads no values.', page: true, schema: obj({ ref: REF }, ['ref']),
+    async handler(a, { session }) {
+      const b = await (await session()).getBounds(a.ref), r = (n) => Math.round(n * 10) / 10;
+      return { page: true, text: `${a.ref}${b.frame ? ' [frame ' + b.frame + ']' : ''}: x=${r(b.x)} y=${r(b.y)} width=${r(b.width)} height=${r(b.height)} centre=(${r(b.cx)}, ${r(b.cy)})` + (b.visible === false ? ' (outside the visible page: scroll first)' : '') };
+    } },
+  handle_dialog: { description: 'Answer the native alert, confirm, prompt or beforeunload dialog that is open in the page. dismiss cancels; accept confirms and, for a prompt, enters text. Accepting a confirm or a dialog that mentions deleting, sending or similar needs the user\'s approval first. A dialog is never answered for you.', page: true, act: true,
+    schema: acting({ action: { type: 'string', enum: ['accept', 'dismiss'], description: 'accept (OK) or dismiss (Cancel).' }, text: str('Text to enter into a prompt dialog (accept only).') }, ['action']),
+    async handler(a, { session }) {
+      if (a.action !== 'accept' && a.action !== 'dismiss') throw new Error('action must be accept or dismiss.');
+      const r = await (await session()).handleDialog(a.action === 'accept', a.text);
+      return { page: true, text: `The ${r.type} dialog ${JSON.stringify(String(r.message || '').slice(0, 100))} was ${a.action === 'accept' ? 'accepted' : 'dismissed'}.` + (r.held ? ' ' + r.held : '') };
+    } },
+  read_table: { description: 'Rows of a table, grid or list as text lines, "row N: cell | cell | [edit e14] [delete e15]", with the refs of the actions in each row (frames included). Give a ref of an element inside it, or words that the table contains in query; with neither, the largest table or list is read and its frame named. At most 200 rows are returned; start continues from a row.', page: true,
+    schema: obj({ ref: REF, query: str('Words the table or list contains, e.g. an author name.'), start: { type: 'integer', description: 'First row to return (default 1).' } }),
+    async handler(a, { session }) { return { page: true, text: await (await session()).readTable({ ref: a.ref, query: a.query, start: a.start }) }; } },
   type: { description: 'Type text into an input, textarea or editable element. For a password or other secret, give the secret\'s name instead of text.', page: true, act: true,
     schema: acting({ ref: REF, text: str('Text to type.'), secret: SECRET, clear: { type: 'boolean', description: 'Replace what is there instead of appending.' } }, ['ref']),
-    async handler(a, { session, shouldStop }) { await (await session()).type(a.ref, a.text, { clear: !!a.clear, secret: !!a.secret, shouldStop }); return `Typed into ${a.ref}.`; } },
+    async handler(a, { session, shouldStop }) {
+      const r = await (await session()).type(a.ref, a.text, { clear: !!a.clear, secret: !!a.secret, shouldStop });
+      return `Typed into ${a.ref}.` + (r && r.popup ? ` A suggestion list appeared (${r.popup.options} option${r.popup.options === 1 ? '' : 's'}): call read_page, then click the one you want.` : '');
+    } },
   press_key: { description: 'Press a key in the active page, e.g. Enter, Tab, Escape, ArrowDown or a single character. Enter or Space on a button, and Enter in a form field, need the user\'s approval first when they would submit a form.', page: true, act: true,
     schema: acting({ key: str('Key name.') }, ['key']),
-    async handler(a, { session }) { await (await session()).pressKey(a.key); return `Pressed ${a.key}.`; } },
-  select_option: { description: 'Choose an option of a <select> by its value or visible label. A dropdown whose change runs a script that could submit a form needs the user\'s approval first.', page: true, act: true,
+    async handler(a, { session }) { return withDialog(`Pressed ${a.key}.`, await (await session()).pressKey(a.key)); } },
+  select_option: { description: 'Choose an option of a <select> by its value or visible label, or of a custom dropdown (a combobox, listbox or menu button): it is opened, the option whose name matches the label (exact, then any case, then part of it) is clicked, and the value now shown is reported. A dropdown whose change runs a script that could submit a form needs the user\'s approval first, and so does every click made inside a custom one that looks like submitting or deleting.', page: true, act: true,
     schema: acting({ ref: REF, value: str('Option value or label.') }, ['ref', 'value']),
-    async handler(a, { session, shouldStop, allowSubmit }) {
-      const r = await (await session()).selectOption(a.ref, a.value, { shouldStop, allowSubmit: !!allowSubmit });
-      return { page: true, text: `Selected "${r.label}" in ${a.ref}.` + (r.blockedSubmit ? ' A form submission started by the change was blocked.' : '') };
+    async handler(a, { session, shouldStop, allowSubmit, gateClick }) {
+      const r = await (await session()).selectOption(a.ref, a.value, { shouldStop, allowSubmit: !!allowSubmit, check: gateClick });
+      return { page: true, text: `Selected "${r.label}" in ${a.ref}.` + (r.blockedSubmit ? ' A form submission started by the change was blocked.' : '') + (r.dialog ? '\n' + dialogNote(r.dialog) : '') };
     } },
-  fill_form: { description: 'Fill several fields at once. Text fields are typed over (replacing what is there); dropdowns get the option with that value or label. Use click for checkboxes, radio buttons and buttons. A field can take a secret\'s name instead of a value.', page: true, act: true,
+  fill_form: { description: 'Fill several fields at once. Text fields are typed over (replacing what is there); dropdowns, including custom ones, get the option with that value or label. Use click for checkboxes, radio buttons and buttons. A field can take a secret\'s name instead of a value. Returns the value each field holds afterwards (password-like fields as "(hidden)"), frames included.', page: true, act: true,
     refs: (a) => (Array.isArray(a.fields) ? a.fields.map((f) => f && f.ref) : []),
     schema: acting({ fields: { type: 'array', description: 'Fields to fill, in order.', items: obj({ ref: REF, value: str('Value to enter.'), secret: SECRET }, ['ref']) } }, ['fields']),
     async handler(a, ctx) {
       const { session } = ctx;
       if (!Array.isArray(a.fields) || !a.fields.length) throw new Error('fields must be a non-empty list of { ref, value }.');
       const s = await session(), done = [];
-      let picked = false;
+      let picked = false, blocked = null;
       for (const f of a.fields) {
         if (ctx.checkPaused) ctx.checkPaused();
         if (!f || !f.ref) throw new Error('Every field needs a ref.');
-        const role = s.resolveRef(f.ref).role;
+        const { role, popup } = s.resolveRef(f.ref);
         try {
-          if (role === 'combobox' || role === 'listbox') {
-            try { await s.selectOption(f.ref, f.value, { shouldStop: ctx.shouldStop, allowSubmit: !!ctx.allowSubmit, wait: false }); picked = true; } catch (e) { if (!/Not a select element/.test(e.message)) throw e; await s.type(f.ref, f.value, { clear: true, secret: !!f.secret, shouldStop: ctx.shouldStop }); }
+          if (role === 'combobox' || role === 'listbox' || (role === 'button' && popup)) {
+            try { const r = await s.selectOption(f.ref, f.value, { shouldStop: ctx.shouldStop, allowSubmit: !!ctx.allowSubmit, wait: false, check: ctx.gateClick }); picked = true; if (r && r.dialog) blocked = r.dialog; }
+            catch (e) { if (!(e && e.code === 'NO_OPTIONS' && e.editable)) throw e; await s.type(f.ref, f.value, { clear: true, secret: !!f.secret, shouldStop: ctx.shouldStop }); } // a text box with suggestions that did not open a list: it takes the text
           } else if (['checkbox', 'radio', 'switch', 'button', 'link'].includes(role)) throw new Error(`${f.ref} is a ${role}: use click.`);
           else await s.type(f.ref, f.value, { clear: true, secret: !!f.secret, shouldStop: ctx.shouldStop });
         } catch (e) { throw new Error(`${e.message} (filled before this: ${done.join(', ') || 'none'})`); }
         done.push(f.ref);
+        if (blocked) break; // the page is blocked by a native dialog: the rest waits for handle_dialog
       }
       // The hold that guards against a delayed submit after a dropdown change runs out here, once, after the last field.
-      if (picked && !ctx.allowSubmit && s.settleHold) { try { await s.settleHold(); } catch (e) { throw new Error(`${e.message} (filled: ${done.join(', ')})`); } }
-      return `Filled ${done.join(', ')}.`;
+      if (picked && !ctx.allowSubmit && !blocked && s.settleHold) { try { await s.settleHold(); } catch (e) { throw new Error(`${e.message} (filled: ${done.join(', ')})`); } }
+      if (blocked) return { page: true, text: `Filled ${done.join(', ')} so far.\n${dialogNote(blocked)} The remaining fields were not filled.` };
+      // What each field holds now, read back from the page (in the frame of the field).
+      const lines = [];
+      for (const ref of done) {
+        let shown = '?';
+        if (s.readField) { try { shown = await s.readField(ref); } catch {} } else shown = '';
+        const r = (() => { try { return s.resolveRef(ref); } catch { return {}; } })();
+        lines.push(`${ref}${r.role ? ' ' + r.role : ''}${r.name ? ' "' + String(r.name).slice(0, 40) + '"' : ''}: ${JSON.stringify(shown)}`);
+      }
+      return { page: true, text: `Filled ${done.join(', ')}.` + (s.readField ? '\nValues now held by the page:\n' + lines.join('\n') : '') };
     } },
   scroll: { description: 'Scroll the active page by a page in a direction (or by an amount of pixels), or bring an element into view.', page: true, act: true,
     schema: obj({ direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number', description: 'Pixels; default most of a screen.' }, ref: REF }),
@@ -137,7 +180,8 @@ const tools = {
 const stripUrl = safeUrl;
 const siteOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
 
-// What a log line may hold: typed values and searched text are replaced by their length, secrets by their name, addresses lose their query.
+// What a log line may hold: typed values and searched text (also the text a prompt dialog is answered with) are replaced by
+// their length, secrets by their name, addresses lose their query.
 const LENGTH_ONLY = ['text', 'value', 'query'];
 function logArgs(args) {
   const a = { ...(args || {}) };
@@ -239,9 +283,16 @@ function createBroker({ host, policy, log = () => {}, runs = null, table = tools
         const site = await policy.checkSite(url, ctx);
         checkPaused();
         if (!site.allow) throw new Error('Blocked: ' + (site.reason || 'this site is not allowed.'));
+        // A native dialog blocks the page: it answers neither DOM, Runtime nor Input commands until handled, so nothing
+        // that would ask it something is tried (that is how a call would hang). The call returns at once, saying so.
+        if (tool.page && !DIALOG_OK.has(name)) {
+          let open = null;
+          try { const s0 = await session(); open = typeof s0.dialog === 'function' ? s0.dialog() : null; } catch {}
+          if (open) { result = { page: true, text: `Nothing was done: ${dialogNote(open)}` }; return; }
+        }
         const refs = tool.refs ? tool.refs(args) : args.ref ? [args.ref] : [];
         const elements = [];
-        for (const ref of refs) { let e = null; try { const s = await session(); e = (({ role, name }) => ({ ref, role, name }))(s.resolveRef(ref)); } catch { e = { ref }; } elements.push(e); }
+        for (const ref of refs) { let e = null; try { const s = await session(); e = (({ role, name, popup }) => ({ ref, role, name, ...(popup ? { popup } : {}) }))(s.resolveRef(ref)); } catch { e = { ref }; } elements.push(e); }
         target = elements[0] && elements[0].role ? `${elements[0].role}${elements[0].name ? ' "' + String(elements[0].name).slice(0, 60) + '"' : ''} [${elements[0].ref}]` : elements.length > 1 ? `${elements.length} fields` : tool.url ? stripUrl(url) : '';
         // What the user is asked to approve is what is checked here, and it is checked again after the answer.
         const pageNow = async () => { const p = host.page ? await host.page(entry.project) : { url: await host.url(entry.project) }; return { pageId: p.pageId || '', url: p.url || '', title: p.title || '' }; };
@@ -252,15 +303,18 @@ function createBroker({ host, policy, log = () => {}, runs = null, table = tools
           const s = await session();
           const ask = async (fn) => { try { return (await fn()) || { unknown: true }; } catch { return { unknown: true }; } };
           if (name === 'click' && elements[0] && s.inspect) info = await ask(() => s.inspect(args.ref));
+          else if (name === 'click_at' && s.inspectAt) info = await ask(() => s.inspectAt(args.x, args.y));
+          else if (name === 'click_at') info = { unknown: true };
+          else if (name === 'handle_dialog') { const d = args.action === 'accept' && s.dialog ? s.dialog() : null; info = d ? { dialog: d.type, text: d.message, role: 'dialog' } : null; }
           else if (name === 'press_key' && isActivationKey(args.key) && s.inspectFocus) info = await ask(() => s.inspectFocus(args.key));
           else if ((name === 'select_option' || name === 'fill_form') && s.inspectChange) {
             const got = [];
-            for (const e of elements) { if (name === 'fill_form' && !/^(combobox|listbox)$/.test(e.role || '')) continue; got.push(await ask(() => s.inspectChange(e.ref))); }
+            for (const e of elements) { if (name === 'fill_form' && !/^(combobox|listbox)$/.test(e.role || '') && !(e.role === 'button' && e.popup)) continue; got.push(await ask(() => s.inspectChange(e.ref))); }
             if (got.length) info = got.some((g) => g.unknown) ? { unknown: true } : { changeRisk: got.some((g) => g.changeRisk) };
           }
           // The elements the refs name now: a ref that moved to another node must not inherit an approval.
           let ids = [];
-          try { ids = elements.map((e) => (s.resolveRef(e.ref) || {}).backendNodeId); } catch {}
+          try { ids = elements.map((e) => { const r = s.resolveRef(e.ref) || {}; return r.sid ? r.sid + ':' + r.backendNodeId : r.backendNodeId; }); } catch {}
           return { info, sig: JSON.stringify({ info, ids, elements: elements.map((e) => [e.role, e.name]) }) };
         };
         let info = null, title = '', before = null, sigBefore = '';
@@ -281,8 +335,30 @@ function createBroker({ host, policy, log = () => {}, runs = null, table = tools
           if (!again || again.sig !== sigBefore) throw new Error('Aborted: the element, or what it would do, changed while this action was waiting. Nothing was done. Take a new snapshot and decide again.');
           checkPaused();
         }
+        // The clicks a handler makes inside a custom dropdown (open it, pick an option) go through the same gate as click.
+        // After an approval card the target is looked at again: same node, same role and name, same inspection (an option
+        // that was replaced or changed while the card was open must not be clicked on the strength of the old approval).
+        const gateClick = async (ref) => {
+          const s = await session();
+          const look = async () => {
+            let r = null, el, inf = { unknown: true }, gone = false;
+            try { r = s.resolveRef(ref); el = { ref, role: r.role, name: r.name }; } catch { el = { ref }; gone = true; }
+            try { inf = (s.inspect && (await s.inspect(ref))) || { unknown: true }; } catch { inf = { unknown: true }; gone = true; }
+            return { el, inf, gone, sig: JSON.stringify({ inf, id: r ? (r.sid ? r.sid + ':' : '') + r.backendNodeId : null, el: [el.role, el.name] }) };
+          };
+          const first = await look();
+          const g = await policy.gate('click', { ref }, { url: url || (await host.url(entry.project)), title: scrubUrls(title), element: first.el, elements: [first.el], info: first.inf }, ctx);
+          checkPaused();
+          if (!g.allow) throw new Error('Not allowed: ' + (g.reason || 'this action needs approval.'));
+          if (g.asked) {
+            const again = await look();
+            if (again.gone && !first.gone) throw new Error('Aborted: ' + ref + ' is no longer on the page (it went away while this click was waiting for approval). Nothing was clicked. Take a new snapshot and decide again.');
+            if (again.sig !== first.sig) throw new Error('Aborted: the element, or what it would do, changed while this click was waiting for approval. Nothing was clicked. Take a new snapshot and decide again.');
+            checkPaused();
+          }
+        };
         const real = withSecrets(name, args, (n) => policy.secret(n, ctx));
-        const out = await tool.handler(real, { ...ctx, host, runs, session: async () => session(), checkPaused, shouldStop, allowSubmit: !!gated.asked });
+        const out = await tool.handler(real, { ...ctx, host, runs, session: async () => session(), checkPaused, shouldStop, gateClick, allowSubmit: !!gated.asked });
         result = typeof out === 'string' ? { text: out } : out || { text: 'Done.' };
       };
       if (tool.act) await exclusive(entry.project, body); else await body();
